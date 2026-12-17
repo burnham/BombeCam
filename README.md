@@ -1,5 +1,7 @@
 # BombeCam
 
+> Fork of [Fever-r/BombeCam](https://github.com/Fever-r/BombeCam) with a [mosaic view](#mosaic-view-this-fork) of every camera in the viewer. Everything else is unchanged.
+
 BombeCam is a local gateway for cameras that use the **Osaio app**, sold by Yoton, GNCC, Wolfang, Surfola and others (see [Supported cameras](#supported-cameras)). It connects to your cameras with an Osaio login and serves them on your own network as standard **RTSP, HLS and WebRTC** streams, with a web page for live view and camera controls. Frigate, Home Assistant, VLC and other NVRs can use the streams directly.
 
 It can also turn on **Block cloud video** for each camera: rules on your router that limit what the camera may send to the internet, while the Osaio app keeps its controls.
@@ -35,6 +37,7 @@ The **Source code** archives that GitHub adds to every release are for [building
 - [Linux and Docker](#linux-and-docker)
 - [Server key and app ID](#server-key-and-app-id)
 - [The web page](#the-web-page)
+- [Mosaic view (this fork)](#mosaic-view-this-fork)
 - [Using the streams (Frigate, Home Assistant, VLC)](#using-the-streams-frigate-home-assistant-vlc)
 - [How BombeCam works](#how-bombecam-works)
 - [Block cloud video](#block-cloud-video)
@@ -164,6 +167,29 @@ The key can also be pinned with `-server-key-file <path>`, `BOMBECAM_SERVER_KEY`
 | Block cloud video | Changes apply at once | Keeps working. The rules live on the router, which reloads them at boot. BombeCam is only needed to change them. |
 
 If an NVR records from BombeCam, turn on **Start with Windows** under **Settings** so the streams come back after a restart. It needs no administrator rights.
+
+## Mosaic view (this fork)
+
+This fork of [Fever-r/BombeCam](https://github.com/Fever-r/BombeCam) adds a mosaic to the **Viewer** tab, so every camera can be watched at once without any extra page.
+
+- **Single / Mosaic** at the top of the Viewer switches between one camera with its controls and every camera at once. The browser remembers the choice.
+- The mosaic shows one tile per camera in a grid that adapts to the window: two columns (2x2 with four cameras), three from five cameras on wide screens, one column on phones. Each tile shows the camera's name and its state: **Loading**, **Live** or **No signal**. A camera that is off shows **No signal** with the reason, and its tile starts playing by itself when the camera comes back. A tile is reconnected only when its picture stops.
+- Click a tile, or its **⤢** button, to enlarge it; click it again, use **▦ All cameras** or press **Esc** to go back to the grid.
+- The **📷** button on a tile saves its current picture as a JPEG named `<camera>_<YYYY-MM-DD_HH-MM-SS>.jpg` (the browser downloads it; BombeCam stores nothing).
+- Tiles are muted. They play the same HLS copy as the single view (relayed by BombeCam, same origin), and every player is released when you go back to Single, open another tab or hide the page.
+
+### Building this fork on Windows
+
+Go is needed (the version in `go.mod`'s `toolchain` line). A portable Go works without installing it: extract the official zip from [go.dev/dl](https://go.dev/dl/) to a folder and put its `bin` folder first in `PATH` for that window only:
+
+```powershell
+$env:Path = "C:\path\to\go\bin;" + $env:Path
+go test ./...
+node tests/ui/app_controller_test.cjs
+.\build.ps1
+```
+
+`build.ps1` writes `bin\windows-amd64\` and copies `bombecam.exe` (tray icon, no console) to the source folder. The Osaio server key and app ID are not in the source: without `osaio-setup.txt` the build asks for them on its web page (see [Building from source](#building-from-source)).
 
 ## Using the streams (Frigate, Home Assistant, VLC)
 

@@ -415,4 +415,18 @@ async function test(name, fn) { await fn(); console.log('PASS:', name); }
     assert.equal(ok.asked.length, 0, 'nothing to block: no question');
     assert.deepEqual(ok.sent, ['/api/v1/privacy/router/connect']);
   });
+  await test('mosaic snapshots are named <camera>_<YYYY-MM-DD_HH-MM-SS>.jpg', async () => {
+    const f = fixture();
+    const name = (n, d) => f.run(`snapshotFileName(${JSON.stringify(n)}, new Date(${d.join(',')}))`);
+    assert.equal(name('atico', [2026, 11, 17, 9, 5, 3]), 'atico_2026-12-17_09-05-03.jpg');
+    assert.equal(name('Sala de estar', [2026, 0, 1, 23, 59, 59]), 'Sala_de_estar_2026-01-01_23-59-59.jpg');
+    assert.equal(name('a/b:c', [2026, 0, 1, 0, 0, 0]), 'a_b_c_2026-01-01_00-00-00.jpg');
+  });
+  await test('mosaic players run only on the Viewer tab in mosaic mode', async () => {
+    const f = fixture();
+    const runs = (mode, tab) => f.run(`mosaic.mode = ${JSON.stringify(mode)}; state.activeTab = ${JSON.stringify(tab)}; mosaicShouldRun()`);
+    assert.equal(runs('mosaic', 'tab-dashboard'), true);
+    assert.equal(runs('mosaic', 'tab-cameras'), false, 'another tab releases the players');
+    assert.equal(runs('single', 'tab-dashboard'), false);
+  });
 })().catch(err => { console.error(err); process.exitCode = 1; });

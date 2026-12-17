@@ -248,6 +248,18 @@
     <div id="view-workspace" class="workspace-container" style="display: none;">
       <!-- TAB 1: Viewer -->
       <section id="tab-dashboard" class="tab-content active">
+        <!-- One camera with its controls, or every camera at once -->
+        <div class="viewer-mode-bar">
+          <div class="segmented" role="group" aria-label="View">
+            <button type="button" id="btn-view-single" class="segmented-btn active" data-view-mode="single" title="One camera with its controls">Single</button>
+            <button type="button" id="btn-view-mosaic" class="segmented-btn" data-view-mode="mosaic" title="Every camera at once">Mosaic</button>
+          </div>
+          <button type="button" id="btn-mosaic-back" class="btn btn-secondary btn-sm hidden" title="Back to all cameras (Esc)">▦ All cameras</button>
+        </div>
+        <div id="viewer-mosaic" class="mosaic hidden">
+          <div id="mosaic-grid" class="mosaic-grid"></div>
+          <div id="mosaic-empty" class="mosaic-empty hidden">No cameras yet</div>
+        </div>
         <div class="viewer-layout">
           <!-- Live picture -->
           <div class="card stage-card">

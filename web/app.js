@@ -315,6 +315,7 @@ async function initApp() {
     setInterval(refreshSessionAndProfile, 5000),
     setInterval(decodedFrameWatchdog, 250),
     setInterval(viewerTick, 2000),
+    setInterval(mosaicTick, 3000),
   ];
 }
 
@@ -346,6 +347,7 @@ function switchTab(tabId) {
   } else if (tabId === 'tab-safety') {
     refreshPrivacyStatus();
   }
+  syncMosaic(); // the mosaic's players run only on the Viewer tab
 }
 
 // ============================================================================
@@ -1297,6 +1299,7 @@ async function loadEnrolledCameras() {
     }
     select.value = state.selectedCameraId;
 
+    if (mosaic.running) renderMosaicTiles();
     await selectActiveCamera(state.selectedCameraId);
   } catch (err) {
     console.error('[streams] loadEnrolledCameras error:', err);
@@ -1831,6 +1834,7 @@ async function viewerTick() {
   const camId = state.selectedCameraId;
   const workspace = document.getElementById('view-workspace');
   if (!camId || viewer.tickBusy || (workspace && workspace.style.display === 'none')) return;
+  if (mosaic.mode === 'mosaic') return; // the mosaic plays every camera itself
   viewer.tickBusy = true;
   try {
     const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(camId)}/stream`);
@@ -1941,6 +1945,363 @@ function applyZoom(delta, reset = false) {
 
   player.style.transform = `scale(${state.currentZoom})`;
   document.getElementById('zoom-level-text').textContent = `${state.currentZoom.toFixed(1)}x`;
+}
+
+// ============================================================================
+// 6b. Mosaic: every camera at once
+// ============================================================================
+// Each tile plays the same viewer HLS copy as the single view (relayed by the
+// gateway, same origin) and asks /stream for its state every few seconds. A
+// tile is attached only while its camera is publishing and re-attached only
+// after it stops delivering frames. All players are released when the
+// mosaic is left, another tab is opened or the page is hidden.
+
+const MOSAIC_MODE_KEY = 'bombecam.viewMode';
+const MOSAIC_STALL_MS = 10000;
+
+// The mosaic is muted, so its players buffer video only. Some cameras send AAC
+// frames that Chromium refuses to decode, and that audio error kept their
+// tiles frozen although the video itself was fine.
+let mosaicVideoOnlyBuffer = null;
+function mosaicBufferController() {
+  if (mosaicVideoOnlyBuffer) return mosaicVideoOnlyBuffer;
+  const Base = Hls.DefaultConfig.bufferController;
+  mosaicVideoOnlyBuffer = class extends Base {
+    onBufferCodecs(event, data) {
+      if (data && data.video && data.audio) {
+        data = Object.assign({}, data);
+        delete data.audio;
+      }
+      return super.onBufferCodecs(event, data);
+    }
+    onBufferAppending(event, data) {
+      if (data && data.type === 'audio' && !(this.sourceBuffer && this.sourceBuffer.audio)) return;
+      return super.onBufferAppending(event, data);
+    }
+  };
+  return mosaicVideoOnlyBuffer;
+}
+
+const mosaic = {
+  mode: 'single',      // 'single' | 'mosaic' (remembered in localStorage)
+  running: false,      // tiles are playing right now
+  focused: '',         // camera ID of the enlarged tile, '' for the grid
+  tiles: new Map(),    // camID -> tile (see createMosaicTile)
+};
+
+function loadViewMode() {
+  try {
+    const saved = localStorage.getItem(MOSAIC_MODE_KEY);
+    if (saved === 'mosaic' || saved === 'single') mosaic.mode = saved;
+  } catch (_) {}
+}
+
+function setViewMode(mode) {
+  mosaic.mode = mode === 'mosaic' ? 'mosaic' : 'single';
+  try { localStorage.setItem(MOSAIC_MODE_KEY, mosaic.mode); } catch (_) {}
+  applyViewMode();
+}
+
+function applyViewMode() {
+  const isMosaic = mosaic.mode === 'mosaic';
+  document.querySelectorAll('[data-view-mode]').forEach(btn => {
+    const on = btn.getAttribute('data-view-mode') === mosaic.mode;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  document.querySelector('#tab-dashboard .viewer-layout')?.classList.toggle('hidden', isMosaic);
+  document.getElementById('viewer-mosaic')?.classList.toggle('hidden', !isMosaic);
+  if (isMosaic) {
+    // free the single player and its microphone before the tiles start
+    stopTalkback();
+    teardownVideo();
+    updateDecodedFrameBadge('paused');
+  } else {
+    setMosaicFocus('');
+  }
+  syncMosaic();
+  if (!isMosaic) viewerTick(); // the single view picks its camera up again
+}
+
+// Tiles play only while the Viewer tab is open in mosaic mode and the page is visible.
+function mosaicShouldRun() {
+  const workspace = document.getElementById('view-workspace');
+  return mosaic.mode === 'mosaic' && state.activeTab === 'tab-dashboard' &&
+    !(workspace && workspace.style.display === 'none') &&
+    !(typeof document.hidden === 'boolean' && document.hidden);
+}
+
+function syncMosaic() {
+  if (mosaicShouldRun()) {
+    mosaic.running = true;
+    renderMosaicTiles();
+    mosaicTick();
+  } else if (mosaic.running) {
+    mosaic.running = false;
+    mosaic.tiles.forEach(teardownMosaicTile);
+    mosaic.tiles.forEach(tile => setMosaicTileStatus(tile, 'paused', 'Paused'));
+  }
+}
+
+// Builds or updates one tile per enrolled camera, in the cameras' order.
+function renderMosaicTiles() {
+  const grid = document.getElementById('mosaic-grid');
+  if (!grid) return;
+  const cams = state.enrolledCameras || [];
+  const ids = cams.map(c => c.uuid || c.id);
+  for (const [id, tile] of mosaic.tiles) {
+    if (!ids.includes(id)) {
+      teardownMosaicTile(tile);
+      tile.el.remove();
+      mosaic.tiles.delete(id);
+    }
+  }
+  cams.forEach(cam => {
+    const id = cam.uuid || cam.id;
+    let tile = mosaic.tiles.get(id);
+    if (!tile) {
+      tile = createMosaicTile(id);
+      mosaic.tiles.set(id, tile);
+    }
+    tile.name = cam.name || 'Camera';
+    tile.nameEl.textContent = tile.name;
+    tile.nameEl.title = id;
+    grid.appendChild(tile.el); // keeps the cameras' order
+  });
+  grid.dataset.count = String(cams.length);
+  document.getElementById('mosaic-empty')?.classList.toggle('hidden', cams.length > 0);
+  if (mosaic.focused && !mosaic.tiles.has(mosaic.focused)) setMosaicFocus('');
+}
+
+function createMosaicTile(camId) {
+  const el = document.createElement('div');
+  el.className = 'mosaic-tile is-loading';
+  el.dataset.cam = camId;
+  el.innerHTML = `
+    <video class="mosaic-video" autoplay muted playsinline></video>
+    <div class="mosaic-tile-bar">
+      <span class="mosaic-tile-name"></span>
+      <span class="mosaic-tile-status">Loading</span>
+    </div>
+    <div class="mosaic-tile-overlay"><span class="mosaic-tile-message">Loading...</span></div>
+    <div class="mosaic-tile-tools">
+      <button type="button" class="video-tool video-tool-solo" data-act="snapshot" title="Save a picture (JPEG)" aria-label="Save a picture">📷</button>
+      <button type="button" class="video-tool video-tool-solo" data-act="focus" title="Enlarge" aria-label="Enlarge">⤢</button>
+    </div>`;
+  const tile = {
+    camId, el, name: '', streamName: '',
+    video: el.querySelector('video'),
+    nameEl: el.querySelector('.mosaic-tile-name'),
+    statusEl: el.querySelector('.mosaic-tile-status'),
+    messageEl: el.querySelector('.mosaic-tile-message'),
+    focusBtn: el.querySelector('[data-act="focus"]'),
+    hls: null, attached: false, attaching: false, busy: false, generation: 0,
+    lastTime: -1, lastAdvance: 0, status: 'loading',
+  };
+  tile.video.muted = true;
+  el.querySelector('[data-act="snapshot"]').addEventListener('click', e => {
+    e.stopPropagation();
+    saveMosaicSnapshot(tile);
+  });
+  tile.focusBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    setMosaicFocus(mosaic.focused === camId ? '' : camId);
+  });
+  el.addEventListener('click', () => setMosaicFocus(mosaic.focused === camId ? '' : camId));
+  return tile;
+}
+
+function setMosaicTileStatus(tile, status, message) {
+  tile.status = status;
+  const labels = { loading: 'Loading', live: 'Live', offline: 'No signal', paused: 'Paused' };
+  tile.statusEl.textContent = labels[status] || status;
+  tile.el.classList.toggle('is-loading', status === 'loading');
+  tile.el.classList.toggle('is-live', status === 'live');
+  tile.el.classList.toggle('is-offline', status === 'offline');
+  tile.el.classList.toggle('is-paused', status === 'paused');
+  tile.messageEl.textContent = message || '';
+}
+
+function setMosaicFocus(camId) {
+  mosaic.focused = camId && mosaic.tiles.has(camId) ? camId : '';
+  const grid = document.getElementById('mosaic-grid');
+  if (grid) grid.classList.toggle('has-focus', !!mosaic.focused);
+  mosaic.tiles.forEach((tile, id) => {
+    const on = id === mosaic.focused;
+    tile.el.classList.toggle('is-focused', on);
+    tile.focusBtn.textContent = on ? '▦' : '⤢';
+    tile.focusBtn.title = on ? 'Back to all cameras (Esc)' : 'Enlarge';
+    tile.focusBtn.setAttribute('aria-label', tile.focusBtn.title);
+  });
+  document.getElementById('btn-mosaic-back')?.classList.toggle('hidden', !mosaic.focused);
+}
+
+function teardownMosaicTile(tile) {
+  tile.generation++;
+  tile.attached = false;
+  tile.attaching = false;
+  tile.lastTime = -1;
+  tile.lastAdvance = 0;
+  if (tile.hls) {
+    try { tile.hls.destroy(); } catch (_) {}
+    tile.hls = null;
+  }
+  const v = tile.video;
+  try { v.pause(); } catch (_) {}
+  v.removeAttribute('src');
+  try { v.load(); } catch (_) {}
+}
+
+async function attachMosaicTile(tile, hlsUrl) {
+  teardownMosaicTile(tile);
+  const gen = tile.generation;
+  const v = tile.video;
+  tile.attaching = true;
+  setMosaicTileStatus(tile, 'loading', 'Starting video...');
+  try {
+    if (typeof Hls !== 'undefined' && Hls.isSupported()) {
+      // same settings as the single view's HLS player, video only (see above)
+      const hls = new Hls({
+        bufferController: mosaicBufferController(),
+        enableWorker: true,
+        lowLatencyMode: false,
+        liveSyncDurationCount: 2,
+        liveMaxLatencyDurationCount: 6,
+        maxLiveSyncPlaybackRate: 1.2,
+        backBufferLength: 10,
+        manifestLoadingMaxRetry: 6,
+        levelLoadingMaxRetry: 6,
+        fragLoadingMaxRetry: 6,
+      });
+      tile.hls = hls;
+      hls.on(Hls.Events.ERROR, (event, data) => {
+        if (!data.fatal || gen !== tile.generation) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+          return;
+        }
+        console.warn(`[mosaic] ${tile.camId}: HLS ${data.details || data.type}, will retry`);
+        teardownMosaicTile(tile);
+        setMosaicTileStatus(tile, 'loading', 'Reconnecting...');
+      });
+      hls.loadSource(hlsUrl);
+      hls.attachMedia(v);
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = hlsUrl; // Safari native HLS
+    } else {
+      throw new Error('this browser cannot play HLS');
+    }
+    v.muted = true;
+    v.play().catch(() => {});
+    await new Promise((resolve, reject) => {
+      const started = performance.now();
+      const poll = setInterval(() => {
+        if (gen !== tile.generation) { clearInterval(poll); reject(new Error('cancelled')); return; }
+        if (v.videoWidth > 0 && v.readyState >= 2) { clearInterval(poll); resolve(); return; }
+        if (performance.now() - started > 15000) { clearInterval(poll); reject(new Error('no video frames within 15s')); }
+      }, 200);
+    });
+    if (gen !== tile.generation) return;
+    tile.attached = true;
+    tile.lastTime = v.currentTime;
+    tile.lastAdvance = performance.now();
+    setMosaicTileStatus(tile, 'live', '');
+  } catch (err) {
+    if (gen !== tile.generation) return;
+    console.warn(`[mosaic] ${tile.camId}: playback did not start:`, err);
+    teardownMosaicTile(tile);
+    setMosaicTileStatus(tile, 'loading', 'Playback did not start. Retrying...');
+  } finally {
+    if (gen === tile.generation) tile.attaching = false;
+  }
+}
+
+// Checks one tile: attach when its camera publishes, mark it "no signal" when
+// it does not, and re-attach only when an attached player stopped delivering frames.
+async function checkMosaicTile(tile) {
+  if (tile.busy || tile.attaching) return;
+  tile.busy = true;
+  try {
+    const now = performance.now();
+    if (tile.attached) {
+      const t = tile.video.currentTime;
+      if (t !== tile.lastTime) {
+        tile.lastTime = t;
+        tile.lastAdvance = now;
+      }
+    }
+    const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(tile.camId)}/stream`);
+    if (!mosaic.running) return;
+    if (!res.ok) {
+      teardownMosaicTile(tile);
+      setMosaicTileStatus(tile, 'offline', `Camera not available (HTTP ${res.status})`);
+      return;
+    }
+    const desc = await res.json();
+    if (!mosaic.running) return;
+    tile.streamName = desc.stream_name || '';
+    if (!desc.publication_ready) {
+      if (tile.attached && now - tile.lastAdvance > 4000) teardownMosaicTile(tile); // stream went away
+      if (!tile.attached) setMosaicTileStatus(tile, 'offline', desc.state_detail || 'Waiting for the camera...');
+      return;
+    }
+    if (!tile.attached) {
+      attachMosaicTile(tile, desc.hls_url);
+      return;
+    }
+    if (now - tile.lastAdvance > MOSAIC_STALL_MS) {
+      console.warn(`[mosaic] ${tile.camId}: no frames for ${MOSAIC_STALL_MS / 1000}s, re-attaching`);
+      attachMosaicTile(tile, desc.hls_url);
+      return;
+    }
+    if (tile.status !== 'live') setMosaicTileStatus(tile, 'live', '');
+  } catch (err) {
+    console.warn(`[mosaic] ${tile.camId}: stream status check failed:`, err);
+  } finally {
+    tile.busy = false;
+  }
+}
+
+function mosaicTick() {
+  // also starts the tiles once the workspace shows up in mosaic mode
+  if (mosaic.running !== mosaicShouldRun()) { syncMosaic(); return; }
+  if (!mosaic.running) return;
+  mosaic.tiles.forEach(tile => checkMosaicTile(tile));
+}
+
+function snapshotFileName(name, date) {
+  const pad = n => String(n).padStart(2, '0');
+  const safe = String(name || 'camera').trim().replace(/[\\/:*?"<>|\s]+/g, '_') || 'camera';
+  return `${safe}_${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_` +
+    `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}.jpg`;
+}
+
+// Saves the tile's current picture as a JPEG download (nothing is stored by BombeCam).
+function saveMosaicSnapshot(tile) {
+  const v = tile.video;
+  if (!tile.attached || !(v.videoWidth > 0)) {
+    showToast(`${tile.name}: no picture to save yet.`, 'warning');
+    return;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = v.videoWidth;
+  canvas.height = v.videoHeight;
+  canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
+  const fileName = snapshotFileName(tile.streamName || tile.name, new Date());
+  canvas.toBlob(blob => {
+    if (!blob) {
+      showToast(`${tile.name}: the picture could not be saved.`, 'error');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }, 'image/jpeg', 0.92);
 }
 
 // ============================================================================
@@ -3241,6 +3602,17 @@ function setupEventListeners() {
     if (!Number.isNaN(saved)) state.volume = Math.max(0, Math.min(1, saved));
   } catch (_) {}
   applySoundState();
+  // Single / Mosaic view (remembered on this browser)
+  document.querySelectorAll('[data-view-mode]').forEach(btn => {
+    btn.addEventListener('click', () => setViewMode(btn.getAttribute('data-view-mode')));
+  });
+  document.getElementById('btn-mosaic-back')?.addEventListener('click', () => setMosaicFocus(''));
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && mosaic.focused) setMosaicFocus('');
+  });
+  document.addEventListener('visibilitychange', syncMosaic);
+  loadViewMode();
+  applyViewMode();
   document.getElementById('btn-fullscreen')?.addEventListener('click', () => {
     const wrap = document.getElementById('video-wrapper');
     if (!wrap) return;
