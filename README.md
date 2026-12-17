@@ -176,8 +176,10 @@ This fork of [Fever-r/BombeCam](https://github.com/Fever-r/BombeCam) adds a mosa
 - The mosaic shows one tile per camera in a grid that adapts to the window: two columns (2x2 with four cameras), three from five cameras on wide screens, one column on phones. Each tile shows the camera's name and its state: **Loading**, **Live** or **No signal**. A camera that is off shows **No signal** with the reason, and its tile starts playing by itself when the camera comes back. A tile is reconnected only when its picture stops.
 - Click a tile, or its **⤢** button, to enlarge it; click it again, use **▦ All cameras** or press **Esc** to go back to the grid.
 - The **📷** button on a tile saves its current picture as a JPEG named `<camera>_<YYYY-MM-DD_HH-MM-SS>.jpg` (the browser downloads it; BombeCam stores nothing).
-- **✥ Controls** shows or hides pan/tilt arrows and a digital zoom (1x to 4x) on every tile, so each camera can be moved from the mosaic. Drag a zoomed picture to look around; on an enlarged tile the mouse wheel zooms too. The browser remembers whether the controls are shown.
-- Tiles are muted. They play over WebRTC like the single view, with the HLS relay (several seconds behind) as the fallback, and every player is released when you go back to Single, open another tab or hide the page.
+- **✥ Controls** shows or hides pan/tilt arrows and a digital zoom (1x to 4x) on every tile, so each camera can be moved from the mosaic. A tap is a small step and holding a button keeps moving; steps get shorter as the zoom grows. Drag a zoomed picture to look around; on an enlarged tile the mouse wheel zooms too. The browser remembers whether the controls are shown.
+- **🔇** on a tile turns on the sound of that camera and mutes the others.
+- **⏺** on a tile records that camera. **⏺ Record** at the top records several in one video: click the tiles to choose them, then **Start**. Two cameras go side by side, three or four in a 2x2 grid. The sound that is on when the recording starts is included. The browser downloads the video (MP4, or WebM where MP4 is not available) when you stop, or after 30 minutes. Keep the page in view while several cameras are recorded together. For recording day and night, use an NVR with the streams.
+- Tiles play over WebRTC like the single view, with the HLS relay (several seconds behind) as the fallback, and every player is released when you go back to Single, open another tab or hide the page.
 
 ### Building this fork on Windows
 

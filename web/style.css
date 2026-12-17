@@ -2884,6 +2884,7 @@ body.admin-gate #privacy-badge {
    ========================================================================== */
 .viewer-mode-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-bottom: 14px;
@@ -3084,6 +3085,41 @@ body.admin-gate #privacy-badge {
 .mosaic-zoom-out { grid-area: 3 / 1; }
 .mosaic-zoom-in { grid-area: 3 / 3; }
 .mosaic-zoom-reset { grid-area: 2 / 2; }
+
+.mosaic-ptz .ptz-btn {
+  touch-action: none;
+}
+
+/* Sound and recording */
+.mosaic-tile.has-sound .mosaic-tile-tools,
+.mosaic-tile.is-recording .mosaic-tile-tools {
+  opacity: 1;
+}
+.mosaic-tile.has-sound {
+  border-color: var(--accent-primary);
+}
+.mosaic-tile.is-recording {
+  border-color: var(--accent-danger);
+}
+#btn-mosaic-record.is-recording {
+  background-color: var(--accent-danger);
+  border-color: var(--accent-danger);
+  color: #fff;
+}
+.mosaic-grid.is-picking .mosaic-tile {
+  cursor: pointer;
+}
+.mosaic-grid.is-picking .mosaic-tile:not(.is-picked) .mosaic-video {
+  opacity: 0.3;
+}
+.mosaic-grid.is-picking .mosaic-tile.is-picked {
+  outline: 3px solid var(--accent-primary);
+  outline-offset: -3px;
+}
+.mosaic-grid.is-picking .mosaic-ptz,
+.mosaic-grid.is-picking .mosaic-tile-tools {
+  visibility: hidden;
+}
 
 .mosaic-empty {
   padding: 40px 16px;

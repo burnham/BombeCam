@@ -447,4 +447,11 @@ async function test(name, fn) { await fn(); console.log('PASS:', name); }
     assert.equal(zoom(2, 80, -80), '2,50,-50');
     assert.equal(zoom(0.5, 30, 30), '1,0,0');
   });
+  await test('mosaic pan/tilt steps shrink with the zoom, and recordings are laid out in a grid', async () => {
+    const f = fixture();
+    assert.equal(f.run('[1, 2, 4].map(mosaicPulseMs).join()'), '200,100,80');
+    assert.equal(f.run('[1, 2, 3, 4, 5, 6, 9].map(n => { const l = recordingLayout(n); return l.cols + "x" + l.rows; }).join()'),
+      '1x1,2x1,2x2,2x2,3x2,3x2,3x3');
+    assert.equal(f.run("snapshotFileName('mosaic', new Date(2026, 0, 2, 3, 4, 5), 'mp4')"), 'mosaic_2026-01-02_03-04-05.mp4');
+  });
 })().catch(err => { console.error(err); process.exitCode = 1; });

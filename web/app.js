@@ -316,6 +316,7 @@ async function initApp() {
     setInterval(decodedFrameWatchdog, 250),
     setInterval(viewerTick, 2000),
     setInterval(mosaicTick, 3000),
+    setInterval(() => { if (mosaic.recordings.size) renderMosaicRecording(); }, 1000),
   ];
 }
 
@@ -1989,6 +1990,12 @@ const mosaic = {
   running: false,      // tiles are playing right now
   focused: '',         // camera ID of the enlarged tile, '' for the grid
   controls: false,     // pan/tilt arrows on every tile (remembered too)
+  soundCam: '',        // camera ID that is heard, '' for none
+  soundPc: null,
+  soundPlayer: null,
+  soundGeneration: 0,
+  picking: false,      // choosing the cameras of a recording
+  recordings: new Set(),
   tiles: new Map(),    // camID -> tile (see createMosaicTile)
 };
 
@@ -2032,6 +2039,7 @@ function applyViewMode() {
   document.querySelector('#tab-dashboard .viewer-layout')?.classList.toggle('hidden', isMosaic);
   document.getElementById('viewer-mosaic')?.classList.toggle('hidden', !isMosaic);
   applyMosaicControls();
+  renderMosaicRecording();
   if (isMosaic) {
     // free the single player and its microphone before the tiles start
     stopTalkback();
@@ -2041,11 +2049,16 @@ function applyViewMode() {
     setMosaicFocus('');
   }
   syncMosaic();
-  if (!isMosaic) viewerTick(); // the single view picks its camera up again
+  if (!isMosaic) {
+    stopMosaicSound();
+    viewerTick(); // the single view picks its camera up again
+  }
 }
 
 // Tiles play only while the Viewer tab is open in mosaic mode and the page is visible.
+// A recording keeps them going until it is stopped.
 function mosaicShouldRun() {
+  if (mosaic.recordings.size) return true;
   const workspace = document.getElementById('view-workspace');
   return mosaic.mode === 'mosaic' && state.activeTab === 'tab-dashboard' &&
     !(workspace && workspace.style.display === 'none') &&
@@ -2059,6 +2072,8 @@ function syncMosaic() {
     mosaicTick();
   } else if (mosaic.running) {
     mosaic.running = false;
+    stopMosaicSound();
+    if (mosaic.picking) setMosaicPicking(false);
     mosaic.tiles.forEach(teardownMosaicTile);
     mosaic.tiles.forEach(tile => setMosaicTileStatus(tile, 'paused', 'Paused'));
   }
@@ -2072,6 +2087,7 @@ function renderMosaicTiles() {
   const ids = cams.map(c => c.uuid || c.id);
   for (const [id, tile] of mosaic.tiles) {
     if (!ids.includes(id)) {
+      if (mosaic.soundCam === id) stopMosaicSound();
       teardownMosaicTile(tile);
       tile.el.remove();
       mosaic.tiles.delete(id);
@@ -2107,15 +2123,17 @@ function createMosaicTile(camId) {
     </div>
     <div class="mosaic-tile-overlay"><span class="mosaic-tile-message">Loading...</span></div>
     <div class="mosaic-ptz" role="group" aria-label="Camera controls">
-      <button type="button" class="ptz-btn mosaic-zoom-out" data-zoom="-0.5" title="Zoom out" aria-label="Zoom out">−</button>
-      <button type="button" class="ptz-btn mosaic-zoom-in" data-zoom="0.5" title="Zoom in" aria-label="Zoom in">+</button>
-      <button type="button" class="ptz-btn mosaic-zoom-reset hidden" data-zoom="reset" title="Reset zoom" aria-label="Reset zoom">1x</button>
+      <button type="button" class="ptz-btn mosaic-zoom-out" data-zoom="-1" title="Zoom out (hold)" aria-label="Zoom out">−</button>
+      <button type="button" class="ptz-btn mosaic-zoom-in" data-zoom="1" title="Zoom in (hold)" aria-label="Zoom in">+</button>
+      <button type="button" class="ptz-btn mosaic-zoom-reset hidden" title="Reset zoom" aria-label="Reset zoom">1x</button>
       <button type="button" class="ptz-btn mosaic-ptz-up" data-ptz="3" title="Tilt up" aria-label="Tilt up">▲</button>
       <button type="button" class="ptz-btn mosaic-ptz-left" data-ptz="1" title="Pan left" aria-label="Pan left">◀</button>
       <button type="button" class="ptz-btn mosaic-ptz-right" data-ptz="2" title="Pan right" aria-label="Pan right">▶</button>
       <button type="button" class="ptz-btn mosaic-ptz-down" data-ptz="4" title="Tilt down" aria-label="Tilt down">▼</button>
     </div>
     <div class="mosaic-tile-tools">
+      <button type="button" class="video-tool video-tool-solo" data-act="sound" aria-pressed="false" title="Listen to this camera (mutes the others)" aria-label="Listen to this camera">🔇</button>
+      <button type="button" class="video-tool video-tool-solo" data-act="record" title="Record this camera" aria-label="Record this camera">⏺</button>
       <button type="button" class="video-tool video-tool-solo" data-act="snapshot" title="Save a picture (JPEG)" aria-label="Save a picture">📷</button>
       <button type="button" class="video-tool video-tool-solo" data-act="focus" title="Enlarge" aria-label="Enlarge">⤢</button>
     </div>`;
@@ -2126,6 +2144,9 @@ function createMosaicTile(camId) {
     statusEl: el.querySelector('.mosaic-tile-status'),
     messageEl: el.querySelector('.mosaic-tile-message'),
     focusBtn: el.querySelector('[data-act="focus"]'),
+    soundBtn: el.querySelector('[data-act="sound"]'),
+    recordBtn: el.querySelector('[data-act="record"]'),
+    picked: false,
     hls: null, pc: null, webrtcFailures: 0, attached: false, attaching: false, busy: false, generation: 0,
     lastTime: -1, lastAdvance: 0, status: 'loading',
     zoom: 1, panX: 0, panY: 0, dragged: false,
@@ -2135,14 +2156,17 @@ function createMosaicTile(camId) {
     e.stopPropagation();
     saveMosaicSnapshot(tile);
   });
-  // a click that misses an arrow must not enlarge the tile
-  el.querySelector('.mosaic-ptz').addEventListener('click', e => {
+  el.querySelector('[data-act="record"]').addEventListener('click', e => {
     e.stopPropagation();
-    const btn = e.target.closest('[data-ptz]');
-    if (btn) sendPTZ(parseInt(btn.dataset.ptz, 10), camId);
-    const zoomBtn = e.target.closest('[data-zoom]');
-    if (zoomBtn) zoomMosaicTile(tile, zoomBtn.dataset.zoom === 'reset' ? 1 : tile.zoom + parseFloat(zoomBtn.dataset.zoom));
+    const rec = findMosaicRecording(tile);
+    if (rec) stopMosaicRecording(rec);
+    else startMosaicRecording([tile]);
   });
+  tile.soundBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    toggleMosaicSound(tile);
+  });
+  bindMosaicControls(tile);
   bindMosaicPan(tile);
   tile.focusBtn.addEventListener('click', e => {
     e.stopPropagation();
@@ -2150,6 +2174,11 @@ function createMosaicTile(camId) {
   });
   el.addEventListener('click', () => {
     if (tile.dragged) { tile.dragged = false; return; } // the end of a drag, not a click
+    if (mosaic.picking) {
+      tile.picked = !tile.picked;
+      renderMosaicRecording();
+      return;
+    }
     setMosaicFocus(mosaic.focused === camId ? '' : camId);
   });
   return tile;
@@ -2167,7 +2196,15 @@ function zoomMosaicTile(tile, zoom, panX = tile.panX, panY = tile.panY) {
   tile.el.classList.toggle('is-zoomed', zoomed);
   const reset = tile.el.querySelector('.mosaic-zoom-reset');
   reset.classList.toggle('hidden', !zoomed);
-  reset.textContent = `${Math.round(tile.zoom * 10) / 10}x`;
+  reset.textContent = `${tile.zoom.toFixed(1)}x`;
+}
+
+// Multiplies the zoom while the point (x, y), in percent from the tile's
+// centre, stays where it is.
+function zoomMosaicTileBy(tile, factor, x = 0, y = 0) {
+  const zoom = Math.max(1, Math.min(4, tile.zoom * factor));
+  const k = zoom / tile.zoom;
+  zoomMosaicTile(tile, zoom, x - (x - tile.panX) * k, y - (y - tile.panY) * k);
 }
 
 // Drag a zoomed picture to look around; the wheel zooms the enlarged tile
@@ -2195,8 +2232,344 @@ function bindMosaicPan(tile) {
   tile.el.addEventListener('wheel', e => {
     if (mosaic.focused !== tile.camId) return;
     e.preventDefault();
-    zoomMosaicTile(tile, tile.zoom + (e.deltaY < 0 ? 0.25 : -0.25));
+    const r = tile.el.getBoundingClientRect();
+    const delta = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode === 1 ? 40 : 1)));
+    zoomMosaicTileBy(tile, Math.exp(-delta * 0.001),
+      (e.clientX - r.left) * 100 / r.width - 50, (e.clientY - r.top) * 100 / r.height - 50);
   }, { passive: false });
+}
+
+// Length of one pan/tilt step. The camera turns for as long as the pulse
+// lasts, and a zoomed picture magnifies the turn, so the pulse gets shorter.
+function mosaicPulseMs(zoom) {
+  return Math.max(80, Math.round(200 / zoom));
+}
+
+// The arrows and + / - of one tile: a tap is a small step, holding the button
+// keeps moving until it is released.
+function bindMosaicControls(tile) {
+  const pad = tile.el.querySelector('.mosaic-ptz');
+  let held = null; // { btn, timer, frame, moving }
+
+  const release = () => {
+    if (!held) return;
+    const h = held;
+    held = null;
+    clearTimeout(h.timer);
+    clearInterval(h.renew);
+    cancelAnimationFrame(h.frame);
+    if (!h.btn.dataset.ptz) return;
+    if (h.moving) sendPTZ(0, tile.camId);
+    else sendPTZ(parseInt(h.btn.dataset.ptz, 10), tile.camId, mosaicPulseMs(tile.zoom));
+  };
+
+  pad.addEventListener('pointerdown', e => {
+    const btn = e.target.closest('[data-ptz], [data-zoom]');
+    if (!btn || e.button !== 0 || held) return;
+    const h = held = { btn, timer: 0, renew: 0, frame: 0, moving: false };
+    try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+    if (btn.dataset.zoom) {
+      const sign = parseFloat(btn.dataset.zoom);
+      zoomMosaicTileBy(tile, Math.pow(1.06, sign));
+      let last = performance.now();
+      const step = now => {
+        if (held !== h) return;
+        // doubles in about a second, after a short pause that keeps a tap small
+        if (h.moving) zoomMosaicTileBy(tile, Math.pow(2, sign * (now - last) / 1000));
+        last = now;
+        h.frame = requestAnimationFrame(step);
+      };
+      h.frame = requestAnimationFrame(step);
+      h.timer = setTimeout(() => { h.moving = true; }, 200);
+      return;
+    }
+    const dir = parseInt(btn.dataset.ptz, 10);
+    h.timer = setTimeout(() => {
+      h.moving = true;
+      // Short pulses that are renewed while held: if this page dies, the
+      // camera stops by itself.
+      sendPTZ(dir, tile.camId, 1500);
+      h.renew = setInterval(() => sendPTZ(dir, tile.camId, 1500), 1000);
+    }, 300);
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => pad.addEventListener(type, release));
+
+  pad.addEventListener('click', e => {
+    e.stopPropagation(); // a click that misses a button must not enlarge the tile
+    if (e.target.closest('.mosaic-zoom-reset')) { zoomMosaicTile(tile, 1); return; }
+    if (e.detail !== 0) return; // a pointer already did it above; 0 = keyboard
+    const btn = e.target.closest('[data-ptz], [data-zoom]');
+    if (!btn) return;
+    if (btn.dataset.zoom) zoomMosaicTileBy(tile, Math.pow(1.1, parseFloat(btn.dataset.zoom)));
+    else sendPTZ(parseInt(btn.dataset.ptz, 10), tile.camId, mosaicPulseMs(tile.zoom));
+  });
+}
+
+// ---- Sound of one tile ----
+// The pictures stay on the fast video-only copy; the chosen camera's sound
+// comes over its own WebRTC connection, so switching never touches a picture.
+
+function renderMosaicSound() {
+  mosaic.tiles.forEach((tile, id) => {
+    const on = id === mosaic.soundCam;
+    tile.el.classList.toggle('has-sound', on);
+    tile.soundBtn.textContent = on ? '🔊' : '🔇';
+    tile.soundBtn.title = on ? 'Mute this camera' : 'Listen to this camera (mutes the others)';
+    tile.soundBtn.setAttribute('aria-label', tile.soundBtn.title);
+    tile.soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function stopMosaicSound() {
+  mosaic.soundGeneration++;
+  mosaic.soundCam = '';
+  if (mosaic.soundPc) {
+    try { mosaic.soundPc.close(); } catch (_) {}
+    mosaic.soundPc = null;
+  }
+  if (mosaic.soundPlayer) mosaic.soundPlayer.srcObject = null;
+  renderMosaicSound();
+}
+
+async function toggleMosaicSound(tile) {
+  const wasOn = mosaic.soundCam === tile.camId;
+  stopMosaicSound();
+  if (wasOn) return;
+  const gen = mosaic.soundGeneration;
+  mosaic.soundCam = tile.camId;
+  renderMosaicSound();
+  if (!mosaic.soundPlayer) mosaic.soundPlayer = new Audio();
+  const player = mosaic.soundPlayer;
+  player.volume = state.volume > 0 ? state.volume : 1;
+  const fail = message => {
+    if (gen !== mosaic.soundGeneration) return;
+    stopMosaicSound();
+    showToast(message, 'warning');
+  };
+  try {
+    const pc = new RTCPeerConnection();
+    mosaic.soundPc = pc;
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.ontrack = event => {
+      if (gen !== mosaic.soundGeneration) { event.track.stop(); return; }
+      player.srcObject = new MediaStream([event.track]);
+      player.play().catch(() => fail('The browser blocked the sound. Click the speaker again.'));
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') fail(`${tile.name}: the sound was lost.`);
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    await waitForIceGathering(pc, 1500);
+    const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(tile.camId)}/whep`, 'POST',
+      new Blob([pc.localDescription.sdp], { type: 'application/sdp' }));
+    if (!res.ok) throw new Error(`WHEP endpoint returned HTTP ${res.status}`);
+    const answer = await res.text();
+    if (gen !== mosaic.soundGeneration) return;
+    await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+    await sleep(4000);
+    if (gen !== mosaic.soundGeneration) return;
+    // An audio section is answered even when the stream has no sound.
+    let packets = 0;
+    (await pc.getStats()).forEach(r => {
+      if (r.type === 'inbound-rtp' && r.kind === 'audio') packets += r.packetsReceived || 0;
+    });
+    if (!packets) fail(`${tile.name} is not sending sound.`);
+  } catch (err) {
+    console.warn(`[mosaic] ${tile.camId}: sound did not start:`, err);
+    fail(`${tile.name}: the sound did not start.`);
+  }
+}
+
+// ---- Recording in the browser ----
+// One camera is recorded as it arrives. Several are drawn side by side on a
+// canvas and recorded as a single video. The file is downloaded at the end.
+
+const MOSAIC_RECORD_MAX_MS = 30 * 60 * 1000; // the recording is held by the browser until it is saved
+
+// Columns and rows for n pictures: 1, 2 side by side, 2x2, 3x2, 3x3...
+function recordingLayout(n) {
+  const cols = Math.ceil(Math.sqrt(n));
+  return { cols, rows: Math.ceil(n / cols) };
+}
+
+function recordingMimeType() {
+  return ['video/mp4;codecs=avc1.640033,mp4a.40.2', 'video/mp4;codecs=avc1.640033,opus', 'video/mp4;codecs=avc1.640033', 'video/webm;codecs=vp8,opus', 'video/webm']
+    .find(type => MediaRecorder.isTypeSupported(type)) || '';
+}
+
+function saveBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function drawRecordingFrame(ctx, tiles, layout, cellW, cellH) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  tiles.forEach((tile, i) => {
+    const row = Math.floor(i / layout.cols);
+    const inRow = Math.min(layout.cols, tiles.length - row * layout.cols);
+    const x = (i % layout.cols) * cellW + (layout.cols - inRow) * cellW / 2; // a short last row is centred
+    const y = row * cellH;
+    const v = tile.video;
+    if (tile.attached && v.videoWidth > 0) {
+      const k = Math.min(cellW / v.videoWidth, cellH / v.videoHeight);
+      const w = v.videoWidth * k;
+      const h = v.videoHeight * k;
+      ctx.drawImage(v, x + (cellW - w) / 2, y + (cellH - h) / 2, w, h);
+    }
+    ctx.font = '600 22px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.fillStyle = '#fff';
+    const label = tile.attached ? tile.name : `${tile.name} (no signal)`;
+    ctx.strokeText(label, x + cellW - 14, y + 32);
+    ctx.fillText(label, x + cellW - 14, y + 32);
+  });
+}
+
+function startMosaicRecording(tiles) {
+  const live = tiles.filter(t => t.attached && t.video.videoWidth > 0);
+  if (!live.length) {
+    showToast('No live picture to record yet.', 'warning');
+    return null;
+  }
+  const mimeType = typeof MediaRecorder === 'undefined' ? '' : recordingMimeType();
+  if (!mimeType) {
+    showToast('This browser cannot record video.', 'error');
+    return null;
+  }
+  const single = tiles.length === 1;
+  const rec = { tiles, single, startedAt: Date.now(), timer: 0, stopTimer: 0, recorder: null };
+  let videoTrack;
+  if (single) {
+    const v = tiles[0].video;
+    const source = v.srcObject || (v.captureStream && v.captureStream());
+    videoTrack = source && source.getVideoTracks()[0];
+    if (videoTrack) videoTrack = videoTrack.clone();
+  } else {
+    const layout = recordingLayout(tiles.length);
+    const cellW = layout.cols > 2 ? 640 : 960;
+    const cellH = cellW * 9 / 16;
+    const canvas = document.createElement('canvas');
+    canvas.width = layout.cols * cellW;
+    canvas.height = layout.rows * cellH;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const draw = () => drawRecordingFrame(ctx, tiles, layout, cellW, cellH);
+    draw();
+    rec.timer = setInterval(draw, 50);
+    videoTrack = canvas.captureStream(20).getVideoTracks()[0];
+  }
+  if (!videoTrack) {
+    clearInterval(rec.timer);
+    showToast('This picture cannot be recorded.', 'error');
+    return null;
+  }
+  const tracks = [videoTrack];
+  // the sound that is on now goes in, when its camera is in the video
+  const sound = mosaic.soundPlayer && mosaic.soundPlayer.srcObject;
+  if (sound && tiles.some(t => t.camId === mosaic.soundCam)) tracks.push(...sound.getAudioTracks().map(t => t.clone()));
+  const chunks = [];
+  let recorder;
+  try {
+    recorder = new MediaRecorder(new MediaStream(tracks), { mimeType, videoBitsPerSecond: single ? 4000000 : 6000000 });
+    recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    recorder.onstop = () => {
+      clearInterval(rec.timer);
+      clearTimeout(rec.stopTimer);
+      tracks.forEach(t => t.stop());
+      mosaic.recordings.delete(rec);
+      renderMosaicRecording();
+      syncMosaic(); // players kept only for the recording are released now
+      if (!chunks.length) {
+        showToast('Nothing was recorded.', 'warning');
+        return;
+      }
+      const name = single ? (tiles[0].streamName || tiles[0].name) : 'mosaic';
+      const ext = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
+      saveBlob(new Blob(chunks, { type: mimeType.split(';')[0] }), snapshotFileName(name, new Date(rec.startedAt), ext));
+    };
+    recorder.start(1000);
+  } catch (err) {
+    clearInterval(rec.timer);
+    tracks.forEach(t => t.stop());
+    console.warn('[mosaic] recording did not start:', err);
+    showToast('The recording did not start.', 'error');
+    return null;
+  }
+  rec.recorder = recorder;
+  rec.stopTimer = setTimeout(() => {
+    showToast('The recording reached 30 minutes and was saved.', 'info');
+    stopMosaicRecording(rec);
+  }, MOSAIC_RECORD_MAX_MS);
+  mosaic.recordings.add(rec);
+  renderMosaicRecording();
+  return rec;
+}
+
+function stopMosaicRecording(rec) {
+  if (rec && rec.recorder && rec.recorder.state !== 'inactive') rec.recorder.stop();
+}
+
+function findMosaicRecording(tile) {
+  return [...mosaic.recordings].find(r => tile ? r.single && r.tiles[0] === tile : !r.single);
+}
+
+// The Record button first asks which cameras: every tile starts ticked and a
+// click on a tile takes it out or puts it back.
+function setMosaicPicking(on) {
+  mosaic.picking = on;
+  if (on) setMosaicFocus('');
+  mosaic.tiles.forEach(tile => { tile.picked = on && tile.status === 'live'; });
+  renderMosaicRecording();
+}
+
+function pressMosaicRecord() {
+  const group = findMosaicRecording(null);
+  if (group) { stopMosaicRecording(group); return; }
+  if (!mosaic.picking) { setMosaicPicking(true); return; }
+  const picked = [...mosaic.tiles.values()].filter(t => t.picked);
+  setMosaicPicking(false);
+  if (picked.length === 1) {
+    if (!findMosaicRecording(picked[0])) startMosaicRecording(picked);
+  } else if (picked.length) {
+    startMosaicRecording(picked);
+  }
+}
+
+function recordingClock(rec) {
+  const s = Math.floor((Date.now() - rec.startedAt) / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function renderMosaicRecording() {
+  const group = findMosaicRecording(null);
+  const btn = document.getElementById('btn-mosaic-record');
+  if (btn) {
+    const picked = [...mosaic.tiles.values()].filter(t => t.picked).length;
+    btn.textContent = group ? `⏹ Stop ${recordingClock(group)}` : mosaic.picking ? `⏺ Start (${picked})` : '⏺ Record';
+    btn.title = group ? 'Stop and save the video'
+      : mosaic.picking ? 'Record the ticked cameras in one video' : 'Record several cameras in one video';
+    btn.disabled = mosaic.picking && !picked;
+    btn.classList.toggle('is-recording', !!group);
+    btn.classList.toggle('hidden', mosaic.mode !== 'mosaic');
+  }
+  document.getElementById('btn-mosaic-record-cancel')?.classList.toggle('hidden', !mosaic.picking);
+  document.getElementById('mosaic-grid')?.classList.toggle('is-picking', mosaic.picking);
+  mosaic.tiles.forEach(tile => {
+    const own = findMosaicRecording(tile);
+    tile.el.classList.toggle('is-picked', !!tile.picked);
+    tile.el.classList.toggle('is-recording', !!own || !!(group && group.tiles.includes(tile)));
+    tile.recordBtn.textContent = own ? `⏹ ${recordingClock(own)}` : '⏺';
+    tile.recordBtn.title = own ? 'Stop and save the video' : 'Record this camera';
+    tile.recordBtn.setAttribute('aria-label', tile.recordBtn.title);
+  });
 }
 
 function setMosaicTileStatus(tile, status, message) {
@@ -2430,11 +2803,11 @@ function mosaicTick() {
   mosaic.tiles.forEach(tile => checkMosaicTile(tile));
 }
 
-function snapshotFileName(name, date) {
+function snapshotFileName(name, date, ext = 'jpg') {
   const pad = n => String(n).padStart(2, '0');
   const safe = String(name || 'camera').trim().replace(/[\\/:*?"<>|\s]+/g, '_') || 'camera';
   return `${safe}_${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_` +
-    `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}.jpg`;
+    `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}.${ext}`;
 }
 
 // Saves the tile's current picture as a JPEG download (nothing is stored by BombeCam).
@@ -2454,14 +2827,7 @@ function saveMosaicSnapshot(tile) {
       showToast(`${tile.name}: the picture could not be saved.`, 'error');
       return;
     }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    saveBlob(blob, fileName);
   }, 'image/jpeg', 0.92);
 }
 
@@ -2470,9 +2836,9 @@ function saveMosaicSnapshot(tile) {
 // ============================================================================
 
 /**
- * Sends a PTZ pulse (400ms duration).
+ * Sends a PTZ pulse: the camera turns until it ends (direction 0 stops it now).
  */
-async function sendPTZ(direction, camId = state.selectedCameraId) {
+async function sendPTZ(direction, camId = state.selectedCameraId, durationMs = 400) {
   if (!camId) {
     showToast('Select an active camera first.', 'warning');
     return;
@@ -2481,7 +2847,7 @@ async function sendPTZ(direction, camId = state.selectedCameraId) {
   try {
     const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(camId)}/ptz`, 'POST', {
       direction: direction,
-      duration_ms: 400
+      duration_ms: durationMs
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -3767,6 +4133,9 @@ function setupEventListeners() {
   document.querySelectorAll('[data-view-mode]').forEach(btn => {
     btn.addEventListener('click', () => setViewMode(btn.getAttribute('data-view-mode')));
   });
+  document.getElementById('btn-mosaic-record')?.addEventListener('click', pressMosaicRecord);
+  document.getElementById('btn-mosaic-record-cancel')?.addEventListener('click', () => setMosaicPicking(false));
+  window.addEventListener('beforeunload', e => { if (mosaic.recordings.size) e.preventDefault(); });
   document.getElementById('btn-mosaic-controls')?.addEventListener('click', () => setMosaicControls(!mosaic.controls));
   document.getElementById('btn-mosaic-back')?.addEventListener('click', () => setMosaicFocus(''));
   document.addEventListener('keydown', e => {
