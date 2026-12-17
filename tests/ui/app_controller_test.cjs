@@ -68,6 +68,34 @@ async function test(name, fn) { await fn(); console.log('PASS:', name); }
     assert.equal(f.run(`cameraModelKey('C1_P1')`), 'C1');
     assert.equal(f.run(`cameraModelKey('XP1C1')`), 'C1');
   });
+  await test('a local camera turns only with pan/tilt set up and has no Osaio controls', async () => {
+    const f = fixture();
+    const caps = c => { const r = f.run(`cameraCapabilities(${JSON.stringify(c)})`); return [r.ptz, r.spotlight, Boolean(r.local)]; };
+    assert.deepEqual(caps({ kind: 'local', ptz: true, model: 'Local camera (RTSP)' }), [true, false, true]);
+    assert.deepEqual(caps({ kind: 'local', ptz: false }), [false, false, true]);
+    assert.deepEqual(caps({ kind: 'osaio', model: 'K1PRO' }), [true, true, false]);
+    assert.deepEqual(caps({ model: 'WS01' }), [false, false, false]);
+    assert.deepEqual(caps(null), [true, false, false]);
+  });
+  await test('the local camera form sends the usual ports and path when left empty', async () => {
+    const f = fixture();
+    const fields = {
+      'local-cam-name': ' Garden ', 'local-cam-host': ' 192.168.0.50 ', 'local-cam-user': 'viewer',
+      'local-cam-password': ' pass with spaces ', 'local-cam-path': '', 'local-cam-port': '', 'local-cam-onvif': '2020',
+    };
+    f.ctx.document.getElementById = id => (id in fields ? { value: fields[id] } : null);
+    const read = skip => JSON.parse(JSON.stringify(f.run(`localCameraPayload(${skip})`)));
+    assert.deepEqual(read(false), {
+      name: 'Garden', host: '192.168.0.50', username: 'viewer', password: ' pass with spaces ',
+      path: '/stream1', rtsp_port: 554, onvif_port: 2020, skip_check: false,
+    });
+    fields['local-cam-onvif'] = '';
+    fields['local-cam-path'] = '/stream2';
+    const second = read(true);
+    assert.equal(second.onvif_port, 0);
+    assert.equal(second.path, '/stream2');
+    assert.equal(second.skip_check, true);
+  });
   await test('a successfully sent Talk start needs no acknowledgement warning', async () => {
     const f = fixture(); const mic = microphone(); const notices = [];
     audioContext(f);

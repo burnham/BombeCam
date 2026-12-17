@@ -381,9 +381,12 @@ async function checkOnboardingStatus() {
     const hasLogins = Boolean(data.has_profile && Number(data.logins_count || 0) > 0);
     const keyMissing = Boolean(data.server_key && !data.server_key.configured);
     const appIdMissing = Boolean(data.app_id && !data.app_id.configured);
+    // Cameras on the local network need no Osaio login, key or app ID: with
+    // one of them the workspace opens even when Osaio is not set up.
+    const hasLocalCameras = Number(data.local_cameras_count || 0) > 0;
 
     // State 1: nothing stored yet (or no usable server key or app ID) -> Screen 1 (Login)
-    if (!hasLogins || keyMissing || appIdMissing) {
+    if ((!hasLogins || keyMissing || appIdMissing) && !hasLocalCameras) {
       if (statusPill) {
         statusPill.textContent = (data.session_status === 'invalid_credentials') ? 'Invalid Credentials' : (data.session_status === 'error' || data.session_status === 'unavailable' ? 'Session Error' : 'Unconfigured');
         statusPill.className = (data.session_status === 'invalid_credentials' || data.session_status === 'error' || data.session_status === 'unavailable') ? 'badge badge-error' : 'badge badge-secondary';
@@ -513,7 +516,13 @@ function renderAccountChip() {
   let cls = 'account-chip';
   let label = '';
   let target = '';
-  if (status === 'app_id_missing' || attention.some(a => a.status === 'app_id')) {
+  const onlyLocal = accounts && !accounts.length && (state.enrolledCameras || []).length > 0 &&
+    state.enrolledCameras.every(isLocalCamera);
+  if (onlyLocal) {
+    // Only cameras on the local network: no Osaio login, key or app ID is in play.
+    cls += ' ok';
+    label = camText;
+  } else if (status === 'app_id_missing' || attention.some(a => a.status === 'app_id')) {
     cls += ' warn';
     label = 'Osaio app ID needed (Settings)';
   } else if (status === 'server_key_missing' || attention.some(a => a.status === 'server_key')) {
@@ -1374,9 +1383,29 @@ function getCameraCapabilities(modelStr) {
   return { ptz: true, spotlight: false, name: modelStr };
 }
 
+// isLocalCamera: read over RTSP on the home network, not an Osaio camera.
+function isLocalCamera(cam) {
+  return Boolean(cam && cam.kind === 'local');
+}
+
+// cameraCapabilities is getCameraCapabilities for a camera from the stream
+// list. A local camera turns when its pan/tilt port is set up, and has none
+// of the Osaio settings.
+function cameraCapabilities(cam) {
+  if (isLocalCamera(cam)) return { ptz: Boolean(cam.ptz), spotlight: false, local: true, name: cam.model || 'Local camera' };
+  return getCameraCapabilities(cam ? cam.model : '');
+}
+
 function applyModelCapabilities(cam) {
-  const modelStr = (cam && cam.model) ? cam.model : '';
-  const caps = getCameraCapabilities(modelStr);
+  const caps = cameraCapabilities(cam);
+
+  // A local camera has no Osaio settings or two-way talk: show a note instead.
+  const card = document.querySelector('.controls-card');
+  if (card) card.classList.toggle('local-camera', Boolean(caps.local));
+  const origin = document.getElementById('local-control-status');
+  if (origin && caps.local) { origin.textContent = 'Local camera'; origin.title = ''; }
+  const fixed = document.getElementById('ptz-status-badge');
+  if (fixed) fixed.textContent = caps.local ? 'No pan & tilt set up' : 'Fixed lens';
 
   // 1. PTZ Controls
   const ptzDpad = document.getElementById('ptz-dpad');
@@ -1447,6 +1476,7 @@ async function selectActiveCamera(camId) {
 }
 
 const MEDIA_PATH_HINTS = {
+  'Local (RTSP)': 'Video and sound come straight from the camera over your local network, with no vendor account.',
   'Direct (LAN)': 'Video and sound come straight from the camera over your local network.',
   'Direct (internet)': 'Video and sound come straight from the camera, but not over your local network.',
   'Relayed via Osaio': "Video and sound pass through Osaio's relay server, not your local network.",
@@ -2103,7 +2133,7 @@ function renderMosaicTiles() {
     tile.name = cam.name || 'Camera';
     tile.nameEl.textContent = tile.name;
     tile.nameEl.title = id;
-    tile.el.classList.toggle('no-ptz', !getCameraCapabilities(cam.model).ptz);
+    tile.el.classList.toggle('no-ptz', !cameraCapabilities(cam).ptz);
     grid.appendChild(tile.el); // keeps the cameras' order
   });
   grid.dataset.count = String(cams.length);
@@ -2940,7 +2970,7 @@ function setControlUpdating(action, updating) {
       if (btn) btn.disabled = updating;
     });
   } else if (ONOFF_KEYS[action]) {
-    const unsupported = action === 'light' && !getCameraCapabilities((selectedCameraObject() || {}).model || '').spotlight;
+    const unsupported = action === 'light' && !cameraCapabilities(selectedCameraObject()).spotlight;
     ['on', 'off'].forEach(v => {
       const btn = document.getElementById(`btn-${action}-${v}`);
       if (btn) btn.disabled = updating || unsupported;
@@ -2952,6 +2982,8 @@ function setControlUpdating(action, updating) {
  * Polls fresh reported shadow document from GET /api/v1/cameras/{id}/shadow.
  */
 async function pollShadowTelemetry(camId, isBackground = false) {
+  // A local camera has no Osaio settings to read.
+  if (isLocalCamera((state.enrolledCameras || []).find(c => (c.uuid || c.id) === camId))) return null;
   try {
     const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(camId)}/shadow`);
     if (!res.ok) return null;
@@ -2992,7 +3024,7 @@ function renderShadowTelemetry(reported) {
   if (!reported) return;
 
   const cam = selectedCameraObject();
-  const caps = getCameraCapabilities(cam ? cam.model : '');
+  const caps = cameraCapabilities(cam);
 
   // Night vision: the camera's reported mode is highlighted
   if (reported.IrLedMode === undefined) {
@@ -3028,7 +3060,7 @@ const ONOFF_KEYS = { led: 'LedOnOff', motion: 'MotionDetectSW', sound: 'SoundDet
 // can never turn a switch the wrong way.
 function handleOnOffChoice(action, value) {
   if (action === 'light') {
-    const caps = getCameraCapabilities((selectedCameraObject() || {}).model || '');
+    const caps = cameraCapabilities(selectedCameraObject());
     if (!caps.spotlight) {
       showToast('This camera model has no white spotlight.', 'info');
       return;
@@ -4340,7 +4372,11 @@ async function renderCamerasTab() {
     const prof = profRes.ok ? await profRes.json() : {};
     const streams = streamsRes.ok ? await streamsRes.json() : {};
     if (profRes.ok) state.profile = prof;
-    camerasView.rows = Object.values(prof.cameras || {})
+    const localRows = Object.values(prof.local_cameras || {}).map(c => ({
+      uuid: c.id, name: c.name, model: 'Local camera (RTSP)', stream_name: c.stream_name,
+      ip_address: c.host, account_email: '', local: true,
+    }));
+    camerasView.rows = Object.values(prof.cameras || {}).concat(localRows)
       .sort((x, y) => String(x.name || x.uuid).localeCompare(String(y.name || y.uuid), undefined, { numeric: true }));
     camerasView.live = {};
     (streams.streams || []).forEach(c => { camerasView.live[c.uuid] = c; });
@@ -4364,14 +4400,14 @@ function drawCamerasList() {
 
   list.innerHTML = '';
   if (!all.length) {
-    list.innerHTML = '<div class="item-empty">No cameras yet. Press <strong>Add cameras</strong> to bring in the cameras an Osaio login can see.</div>';
+    list.innerHTML = '<div class="item-empty">No cameras yet. Press <strong>Add cameras</strong> to bring in the cameras an Osaio login can see, or <strong>Camera on my network</strong> for one BombeCam can reach directly.</div>';
     return;
   }
   if (!rows.length) {
     list.innerHTML = '<div class="item-empty">No camera matches that search.</div>';
     return;
   }
-  const multiLogin = new Set(all.map(c => c.account_email || '')).size > 1;
+  const multiLogin = new Set(all.filter(c => !c.local).map(c => c.account_email || '')).size > 1;
   rows.forEach(cam => {
     const id = cam.uuid;
     const live = camerasView.live[id] || {};
@@ -4379,28 +4415,34 @@ function drawCamerasList() {
     row.className = 'item-row camera-row';
     const meta = [cam.model, multiLogin || !cam.account_email ? cam.account_email : '', live.ip || cam.ip_address]
       .filter(Boolean).map(escapeHtml).join(' · ');
+    // A local camera's stream name is set when it is added.
+    const nameField = cam.local
+      ? `<div class="item-field"><label>Stream name</label><div class="inline-input"><code class="stream-name-fixed">${escapeHtml(cam.stream_name || id)}</code></div></div>`
+      : `<div class="item-field">` +
+        `<label for="stream-name-${escapeHtml(id)}">Stream name</label>` +
+        `<div class="inline-input">` +
+          `<input type="text" class="form-control code-input" id="stream-name-${escapeHtml(id)}" value="${escapeHtml(cam.stream_name || '')}" spellcheck="false" maxlength="40" autocomplete="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true">` +
+          `<button type="button" class="btn btn-secondary btn-sm" data-act="rename">Save</button>` +
+        `</div>` +
+      `</div>`;
     row.innerHTML =
       `<div class="item-main">` +
         `<div class="item-title">${escapeHtml(cam.name || id)}` +
           ` <span class="item-pill ${live.streaming ? 'is-ok' : ''}">${live.streaming ? 'Streaming' : 'Not streaming'}</span></div>` +
         `<div class="item-meta">${meta || escapeHtml(id)}</div>` +
       `</div>` +
-      `<div class="item-field">` +
-        `<label for="stream-name-${escapeHtml(id)}">Stream name</label>` +
-        `<div class="inline-input">` +
-          `<input type="text" class="form-control code-input" id="stream-name-${escapeHtml(id)}" value="${escapeHtml(cam.stream_name || '')}" spellcheck="false" maxlength="40" autocomplete="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true">` +
-          `<button type="button" class="btn btn-secondary btn-sm" data-act="rename">Save</button>` +
-        `</div>` +
-      `</div>` +
+      nameField +
       `<div class="item-actions">` +
         `<button type="button" class="btn btn-secondary btn-sm" data-act="view">View</button>` +
         `<button type="button" class="btn btn-danger btn-sm" data-act="remove">Remove</button>` +
       `</div>`;
     const input = row.querySelector('input');
-    row.querySelector('[data-act="rename"]').addEventListener('click', () => renameStream(id, input.value.trim(), cam.stream_name || ''));
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Enter') { e.preventDefault(); renameStream(id, input.value.trim(), cam.stream_name || ''); }
-    });
+    if (input) {
+      row.querySelector('[data-act="rename"]').addEventListener('click', () => renameStream(id, input.value.trim(), cam.stream_name || ''));
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); renameStream(id, input.value.trim(), cam.stream_name || ''); }
+      });
+    }
     row.querySelector('[data-act="view"]').addEventListener('click', () => viewCamera(id));
     row.querySelector('[data-act="remove"]').addEventListener('click', () => removeCamera(id, cam.name || id));
     list.appendChild(row);
@@ -4732,6 +4774,87 @@ async function addSelectedCameras() {
     if (btn) btn.textContent = 'Add selected cameras';
     updateAddSelectedState();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Add a camera on the local network (RTSP, no vendor account)
+// ---------------------------------------------------------------------------
+
+function openAddLocalCamera() {
+  closeModal('modal-add-cameras');
+  const form = document.getElementById('form-local-camera');
+  if (form) form.reset();
+  const more = form ? form.querySelector('details') : null;
+  if (more) more.open = false;
+  setListStatus('local-camera-status', '');
+  const anyway = document.getElementById('btn-local-camera-anyway');
+  if (anyway) anyway.hidden = true;
+  openModal('modal-add-local-camera');
+  document.getElementById('local-cam-name')?.focus();
+}
+
+// localCameraPayload reads the form; an empty port or path means the usual one.
+function localCameraPayload(skipCheck) {
+  const val = id => (document.getElementById(id)?.value || '').trim();
+  const num = (id, def) => { const n = parseInt(val(id), 10); return Number.isFinite(n) ? n : def; };
+  return {
+    name: val('local-cam-name'),
+    host: val('local-cam-host'),
+    username: val('local-cam-user'),
+    password: document.getElementById('local-cam-password')?.value || '',
+    path: val('local-cam-path') || '/stream1',
+    rtsp_port: num('local-cam-port', 554),
+    onvif_port: num('local-cam-onvif', 0),
+    skip_check: Boolean(skipCheck),
+  };
+}
+
+async function submitLocalCamera(skipCheck) {
+  const btn = document.getElementById('btn-local-camera-add');
+  const anyway = document.getElementById('btn-local-camera-anyway');
+  const payload = localCameraPayload(skipCheck);
+  if (!payload.name || !payload.host) {
+    setListStatus('local-camera-status', 'Enter a name and the camera\'s address.', 'error');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking the camera...'; }
+  if (anyway) anyway.hidden = true;
+  setListStatus('local-camera-status', `Asking ${payload.host} for its video...`);
+  try {
+    const res = await apiRequest('/api/v1/cameras/local', 'POST', payload);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setListStatus('local-camera-status', data.message || 'The camera could not be added.', 'error');
+      if (anyway) anyway.hidden = !data.can_skip;
+      return;
+    }
+    const pass = document.getElementById('local-cam-password');
+    if (pass) pass.value = '';
+    closeModal('modal-add-local-camera');
+    showToast(data.checked ? `${payload.name} added. Its video starts in a few seconds.` : `${payload.name} saved. Its video starts when the camera answers.`, 'success');
+    // With no Osaio login this is the first camera: leave the first-run screens.
+    if (document.getElementById('view-workspace')?.style.display === 'none') await checkOnboardingStatus();
+    await afterCameraChange();
+  } catch (err) {
+    setListStatus('local-camera-status', 'The camera could not be added (BombeCam unreachable).', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Check and add'; }
+  }
+}
+
+function setupLocalCameraListeners() {
+  ['btn-login-add-local', 'btn-add-cams-local', 'btn-cameras-add-local'].forEach(id => {
+    document.getElementById(id)?.addEventListener('click', openAddLocalCamera);
+  });
+  document.getElementById('form-local-camera')?.addEventListener('submit', e => {
+    e.preventDefault();
+    submitLocalCamera(false);
+  });
+  document.getElementById('btn-local-camera-anyway')?.addEventListener('click', () => submitLocalCamera(true));
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('DOMContentLoaded', setupLocalCameraListeners);
 }
 
 // ---------------------------------------------------------------------------

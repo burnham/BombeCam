@@ -23,7 +23,7 @@
         <span class="account-dot"></span><span id="session-badge-text">Loading cameras...</span>
       </button>
       <div class="account-controls" id="header-account-controls">
-        <button id="btn-open-add-cameras" class="btn btn-primary btn-sm" title="Add cameras from an Osaio login">＋ Add cameras</button>
+        <button id="btn-open-add-cameras" class="btn btn-primary btn-sm" title="Add cameras from an Osaio login, or a camera on your network">＋ Add cameras</button>
         <button id="btn-open-manage" class="btn btn-secondary btn-sm" title="Server key, app ID, start-up and shut down">⚙ Settings</button>
       </div>
     </div>
@@ -205,6 +205,10 @@
             <button type="submit" id="btn-login-go" class="btn btn-primary btn-block btn-lg">Find my cameras</button>
             <button type="button" id="btn-login-cancel" class="btn btn-secondary btn-block" style="display: none; margin-top: 8px;">Back to my cameras</button>
           </form>
+          <div class="local-camera-offer">
+            <p class="text-muted">No Osaio camera? BombeCam also shows cameras it can reach on your own network (TP-Link Tapo and others with RTSP), with no vendor account.</p>
+            <button type="button" id="btn-login-add-local" class="btn btn-secondary btn-block">Add a camera on my network</button>
+          </div>
         </div>
       </div>
 
@@ -339,6 +343,8 @@
                 </div>
               </div>
 
+              <p id="local-camera-note" class="control-hint local-camera-note">BombeCam reads this camera straight from your network. Its settings, alerts and two-way talk stay in the camera's own app.</p>
+
               <!-- Settings: the highlighted choice is what the camera last reported -->
               <div class="switches-section">
                 <div class="section-subtitle">Settings</div>
@@ -408,9 +414,12 @@
           <div class="card-header">
             <div>
               <h2 class="card-title">Cameras</h2>
-              <p class="card-subtitle">Cameras added to BombeCam on this computer. Their names come from the Osaio app.</p>
+              <p class="card-subtitle">Cameras added to BombeCam on this computer. Osaio cameras keep the name they have in the Osaio app.</p>
             </div>
-            <button type="button" id="btn-cameras-add" class="btn btn-primary btn-sm">＋ Add cameras</button>
+            <div class="card-header-actions">
+              <button type="button" id="btn-cameras-add-local" class="btn btn-secondary btn-sm" title="A camera BombeCam reaches on your network over RTSP, such as a TP-Link Tapo">＋ Camera on my network</button>
+              <button type="button" id="btn-cameras-add" class="btn btn-primary btn-sm">＋ Add cameras</button>
+            </div>
           </div>
           <div class="card-body">
             <div class="list-toolbar" id="cameras-toolbar">
@@ -883,6 +892,61 @@
 
   <script src="hls.min.js"></script>
   <script src="app.js"></script>
+  <!-- MODAL: Add a local camera (read over RTSP on the home network, no vendor account) -->
+  <div id="modal-add-local-camera" class="modal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title">Add a camera on my network</h3>
+        <button class="modal-close" data-close="modal-add-local-camera">&times;</button>
+      </div>
+      <form id="form-local-camera" autocomplete="off">
+        <div class="modal-body">
+          <p class="text-muted">BombeCam reads the video straight from the camera, without any vendor account or internet. The user and password are stored encrypted on this computer.</p>
+          <p class="modal-callout"><strong>TP-Link Tapo:</strong> use the <strong>Camera Account</strong> you create in the Tapo app (the camera's settings &rarr; Advanced Settings &rarr; Camera Account). It is not your TP-Link login.</p>
+          <div class="form-group">
+            <label for="local-cam-name">Name</label>
+            <input type="text" id="local-cam-name" class="form-control" maxlength="60" required placeholder="For example Garden">
+          </div>
+          <div class="form-group">
+            <label for="local-cam-host">Camera address on your network</label>
+            <input type="text" id="local-cam-host" class="form-control" required spellcheck="false" inputmode="url" placeholder="For example 192.168.0.50">
+          </div>
+          <div class="form-group">
+            <label for="local-cam-user">Camera user</label>
+            <input type="text" id="local-cam-user" class="form-control" maxlength="64" spellcheck="false" autocomplete="username">
+          </div>
+          <div class="form-group">
+            <label for="local-cam-password">Camera password</label>
+            <input type="password" id="local-cam-password" class="form-control" maxlength="128" autocomplete="current-password">
+          </div>
+          <details class="local-camera-more">
+            <summary>More options</summary>
+            <div class="form-group">
+              <label for="local-cam-path">Stream path</label>
+              <input type="text" id="local-cam-path" class="form-control code-input" value="/stream1" maxlength="200" spellcheck="false">
+              <small class="text-muted">Tapo: <code>/stream1</code> is full quality, <code>/stream2</code> is smaller and lighter.</small>
+            </div>
+            <div class="form-group">
+              <label for="local-cam-port">Video port (RTSP)</label>
+              <input type="number" id="local-cam-port" class="form-control" value="554" min="1" max="65535">
+            </div>
+            <div class="form-group">
+              <label for="local-cam-onvif">Pan &amp; tilt port (ONVIF)</label>
+              <input type="number" id="local-cam-onvif" class="form-control" value="2020" min="0" max="65535">
+              <small class="text-muted">Tapo uses 2020. Enter 0 for a camera that does not turn.</small>
+            </div>
+          </details>
+          <div id="local-camera-status" class="list-status" role="status" style="margin-top:10px;"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="modal-add-local-camera">Close</button>
+          <button type="button" id="btn-local-camera-anyway" class="btn btn-secondary" hidden>Save anyway</button>
+          <button type="submit" id="btn-local-camera-add" class="btn btn-primary">Check and add</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: Add cameras (from a stored Osaio login or a new one; merges with existing) -->
   <div id="modal-add-cameras" class="modal">
     <div class="modal-dialog">
@@ -915,6 +979,10 @@
         <button id="btn-search-cameras" class="btn btn-primary btn-block">🔍 Search for cameras</button>
         <div id="add-cameras-status" class="list-status" role="status" style="margin-top:10px;"></div>
         <div id="add-cameras-results" class="discovery-list" style="margin-top:10px;"></div>
+        <div class="local-camera-offer">
+          <p class="text-muted">Not an Osaio camera? Add one BombeCam can reach on your network (TP-Link Tapo and others with RTSP).</p>
+          <button type="button" id="btn-add-cams-local" class="btn btn-secondary btn-block">Add a camera on my network</button>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" data-close="modal-add-cameras">Close</button>

@@ -3126,3 +3126,48 @@ body.admin-gate #privacy-badge {
   text-align: center;
   color: var(--text-muted);
 }
+
+/* ==========================================================================
+   Local cameras (read over RTSP on the home network)
+   ========================================================================== */
+.local-camera-offer {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+.local-camera-offer p {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.local-camera-more {
+  margin-top: 4px;
+}
+.local-camera-more summary {
+  cursor: pointer;
+  color: var(--accent-primary);
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.card-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.stream-name-fixed {
+  padding: 6px 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+/* A local camera has none of the Osaio controls: only pan and tilt stay. */
+.local-camera-note {
+  display: none;
+  margin-top: 10px;
+}
+.controls-card.local-camera .local-camera-note {
+  display: block;
+}
+.controls-card.local-camera .switches-section,
+.controls-card.local-camera #row-talk-control,
+.controls-card.local-camera #telemetry-readback-status {
+  display: none;
+}
