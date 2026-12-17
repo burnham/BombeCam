@@ -1,6 +1,6 @@
 # BombeCam
 
-> Fork of [Fever-r/BombeCam](https://github.com/Fever-r/BombeCam) with a [mosaic view](#mosaic-view-this-fork) of every camera in the viewer. Everything else is unchanged.
+> Fork of [Fever-r/BombeCam](https://github.com/Fever-r/BombeCam) with a [mosaic view](#mosaic-view-this-fork) of every camera in the viewer and [cameras read straight from your network](#cameras-on-your-network-this-fork) (TP-Link Tapo and others with RTSP). Everything else is unchanged.
 
 BombeCam is a local gateway for cameras that use the **Osaio app**, sold by Yoton, GNCC, Wolfang, Surfola and others (see [Supported cameras](#supported-cameras)). It connects to your cameras with an Osaio login and serves them on your own network as standard **RTSP, HLS and WebRTC** streams, with a web page for live view and camera controls. Frigate, Home Assistant, VLC and other NVRs can use the streams directly.
 
@@ -38,6 +38,7 @@ The **Source code** archives that GitHub adds to every release are for [building
 - [Server key and app ID](#server-key-and-app-id)
 - [The web page](#the-web-page)
 - [Mosaic view (this fork)](#mosaic-view-this-fork)
+- [Cameras on your network (this fork)](#cameras-on-your-network-this-fork)
 - [Using the streams (Frigate, Home Assistant, VLC)](#using-the-streams-frigate-home-assistant-vlc)
 - [How BombeCam works](#how-bombecam-works)
 - [Block cloud video](#block-cloud-video)
@@ -193,6 +194,18 @@ node tests/ui/app_controller_test.cjs
 ```
 
 `build.ps1` writes `bin\windows-amd64\` and copies `bombecam.exe` (tray icon, no console) to the source folder. The Osaio server key and app ID are not in the source: without `osaio-setup.txt` the build asks for them on its web page (see [Building from source](#building-from-source)).
+
+## Cameras on your network (this fork)
+
+This fork also shows cameras it can reach directly on your network over RTSP, next to the Osaio cameras: in the viewer, in the mosaic and at the same kind of address for an NVR. No vendor account and no internet are involved, so such a camera keeps working whatever happens to its maker's cloud. BombeCam itself opens without any Osaio login once one of them is added.
+
+- **Add one:** press **＋ Add cameras** and then **Add a camera on my network** (also on the first screen and on the Cameras tab). Enter a name, the camera's address on your network (for example `192.168.0.50`), and the camera's user and password. **More options** holds the stream path (default `/stream1`), the video port (554) and the pan/tilt port (2020).
+- **TP-Link Tapo:** create the **Camera Account** in the Tapo app first (the camera's settings, Advanced Settings, Camera Account). It is a user and password kept in the camera, not your TP-Link login. `/stream1` is full quality and `/stream2` is smaller. Battery models do not offer this.
+- BombeCam asks the camera for its video before saving. A refused user or password is never saved. If the camera does not answer, **Save anyway** keeps it and the video starts when the camera does.
+- **Pan and tilt** use ONVIF on the pan/tilt port. Enter 0 for a camera that does not turn. The arrows work as for the other cameras, in the viewer and in the mosaic.
+- The camera's own settings, alerts and two-way talk stay in its app: BombeCam only shows its video and sound and turns it. **Block cloud video** and the Home Assistant controls cover the Osaio cameras only.
+- The user and password are stored in BombeCam's encrypted file on this computer and handed to the video server (MediaMTX) so it can read the camera. MediaMTX's local management port, which only this computer can reach, can show them, like any program running as you could.
+- A camera with H.265 video (many 2K and 4K models on `/stream1`) needs a browser that plays H.265 over WebRTC or HLS. If the picture stays black, use `/stream2` or set the camera to H.264 in its app.
 
 ## Using the streams (Frigate, Home Assistant, VLC)
 
