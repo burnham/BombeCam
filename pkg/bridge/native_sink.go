@@ -624,8 +624,11 @@ func (s *nativeSink) onAudio(payload []byte, rtpTS uint32, haveRTP bool) {
 	}
 	if s.pub == nil || !s.pub.hasAudio {
 		if s.pub != nil && !s.loggedNoAudio {
+			// Tracks can't be added to a running publication. Publish again,
+			// once, or this camera would stay silent until its next reconnect.
 			s.loggedNoAudio = true
-			fmt.Printf("[%s] [publish] audio started after the stream was announced; audio will join on the next reconnect\n", s.label)
+			fmt.Printf("[%s] [publish] audio started after the stream was announced; publishing again with audio\n", s.label)
+			s.setPubLocked(nil)
 		}
 		return
 	}

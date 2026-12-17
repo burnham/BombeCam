@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/hex"
 	"math/rand"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +413,26 @@ func TestAudioTimeline_StartupBacklogIsSkipped(t *testing.T) {
 	checkIncreasing(t, r.timestamps())
 	if r.s.leadDrops == 0 {
 		t.Error("no stale frames were skipped")
+	}
+}
+
+// A camera whose sound starts after its stream was announced must be published
+// again with audio, once, instead of staying silent until it reconnects.
+func TestLateAudio_PublishesAgainOnce(t *testing.T) {
+	s, _ := newTestSink(t, true)
+	frame := testADTS
+	client, server := net.Pipe()
+	defer server.Close()
+	s.pub = &rtspPublisher{conn: client, done: make(chan struct{})}
+	s.onAudio(frame, 5000, true)
+	if s.pub != nil {
+		t.Fatal("the silent publication was kept after audio arrived")
+	}
+	again := &rtspPublisher{conn: client, done: make(chan struct{})}
+	s.pub = again
+	s.onAudio(frame, 6024, true)
+	if s.pub != again {
+		t.Fatal("published again more than once")
 	}
 }
 
