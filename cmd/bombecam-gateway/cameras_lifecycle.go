@@ -274,6 +274,7 @@ func handleCameraRemove(w http.ResponseWriter, r *http.Request, camID string, st
 		_ = pm.UnenrollCamera(r.Context(), camID)
 		_, _ = pm.Update(r.Context(), func(p *profile.Profile) error {
 			delete(p.Privacy.Blocked, camID)
+			delete(p.LocalCameras, camID)
 			return nil
 		})
 	}

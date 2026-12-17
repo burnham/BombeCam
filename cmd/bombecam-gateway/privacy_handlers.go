@@ -144,8 +144,11 @@ func collectPrivacyCameras(ctx context.Context, streamMgr *StreamManager, pm pro
 	if streamMgr != nil {
 		for _, mc := range streamMgr.GetAllCameras() {
 			mc.mu.RLock()
-			id, name, ip := mc.UUID, mc.Name, mc.IP
+			id, name, ip, local := mc.UUID, mc.Name, mc.IP, mc.Local != nil
 			mc.mu.RUnlock()
+			if local {
+				continue // "Block cloud video" is about the Osaio cameras
+			}
 			add(id, name, "", ip)
 		}
 	}

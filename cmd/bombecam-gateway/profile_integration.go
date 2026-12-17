@@ -164,8 +164,8 @@ func runGatewayStartup(sm *SessionManager, stm *StreamManager, email, password, 
 		return
 	}
 
-	fmt.Printf("[profile] successfully loaded profile (schema v%d, logins=%d, cameras=%d)\n",
-		prof.Version, len(prof.Accounts), len(prof.Cameras))
+	fmt.Printf("[profile] successfully loaded profile (schema v%d, logins=%d, cameras=%d, local cameras=%d)\n",
+		prof.Version, len(prof.Accounts), len(prof.Cameras), len(prof.LocalCameras))
 
 	if waitForOsaioValues(sm, resume) {
 		return

@@ -396,8 +396,11 @@ func (b *haBridgeState) announceAll() {
 	present := map[string]bool{}
 	for _, mc := range sm.GetAllCameras() {
 		mc.mu.RLock()
-		id, name, model := mc.UUID, mc.Name, mc.Model
+		id, name, model, local := mc.UUID, mc.Name, mc.Model, mc.Local != nil
 		mc.mu.RUnlock()
+		if local {
+			continue // the Home Assistant entities are the Osaio controls
+		}
 		present[id] = true
 		payload, _ := json.Marshal(haDiscoveryPayload(id, name, model))
 		if announced[id] == string(payload) {
@@ -534,6 +537,9 @@ func (b *haBridgeState) publishStates() {
 	sort.Slice(cams, func(i, j int) bool { return cams[i].UUID < cams[j].UUID })
 	for _, mc := range cams {
 		id := mc.UUID
+		if mc.IsLocal() {
+			continue
+		}
 		// keep the camera's reported settings fresh (at most once a minute)
 		if t, ok := lastAttrRefresh.Load(id); !ok || time.Since(t.(time.Time)) > time.Minute {
 			lastAttrRefresh.Store(id, time.Now())

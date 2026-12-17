@@ -53,9 +53,10 @@ func handleOnboardingStatus(w http.ResponseWriter, r *http.Request, sessionMgr *
 	reg := sessionsFor(sessionMgr)
 	sessionInfo := reg.Status()
 
-	loginsCount := 0
+	loginsCount, localCount := 0, 0
 	if prof != nil {
 		loginsCount = len(prof.Accounts)
+		localCount = len(prof.LocalCameras)
 	}
 
 	enrolledCount := streamMgr.CameraCount()
@@ -78,6 +79,7 @@ func handleOnboardingStatus(w http.ResponseWriter, r *http.Request, sessionMgr *
 		"block_cloud_video":      privacyChoice(prof),
 		"enrolled_cameras_count": enrolledCount,
 		"logins_count":           loginsCount,
+		"local_cameras_count":    localCount,
 		"active_stream_count":    activeStreams,
 		"ready_for_discovery":    readyForDiscovery,
 		"server_key":             serverKeyStatus(),
@@ -720,12 +722,16 @@ func handleDedicatedPTZ(w http.ResponseWriter, r *http.Request, camID string, st
 		return
 	}
 
-	cc := cameraControl(streamMgr, camID)
-	if cc == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": "control transport unavailable"})
-		return
+	isLocal := mc.IsLocal()
+	var cc bridge.ControlChannel
+	if !isLocal {
+		cc = cameraControl(streamMgr, camID)
+		if cc == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "control transport unavailable"})
+			return
+		}
 	}
 
 	var req struct {
@@ -806,7 +812,13 @@ func handleDedicatedPTZ(w http.ResponseWriter, r *http.Request, camID string, st
 		dur = 400
 	}
 
-	if err := cc.MovePTZ(r.Context(), camID, dir, dur); err != nil {
+	if isLocal {
+		if err := moveLocalPTZ(r.Context(), mc, dir, dur); err != nil {
+			fmt.Printf("[%s] [PTZ] local move failed: %v\n", mc.UUID, err)
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "ptz_failed", "message": "The camera did not turn: " + err.Error() + "."})
+			return
+		}
+	} else if err := cc.MovePTZ(r.Context(), camID, dir, dur); err != nil {
 		controlFailed(w, "ptz move", err)
 		return
 	}
@@ -860,8 +872,16 @@ func handleCameraStream(w http.ResponseWriter, r *http.Request, camID string, st
 	uuid, name := mc.UUID, mc.Name
 	session := mc.Session
 	liveViewer := mc.Viewer
+	isLocal := mc.Local != nil
 	mc.mu.RUnlock()
 	viewerCopy := liveViewer != nil && liveViewer.ViewerCopyReady()
+	if isLocal {
+		// MediaMTX reads a local camera itself: "streaming" is whether it has it.
+		if ok, _ := mediaServerHealth(); ok {
+			_, apiBase := currentMediaRuntime()
+			streaming, _ = refreshLocalState(apiBase, mc)
+		}
+	}
 
 	// "streaming" only means a camera session exists; the viewer needs to know
 	// whether MediaMTX actually has the stream, and if not, why not.
@@ -870,10 +890,24 @@ func handleCameraStream(w http.ResponseWriter, r *http.Request, camID string, st
 		state, detail, ready = "stopped", "Cameras are stopped. Press Start cameras under Settings to resume.", false
 	}
 
+	videoCodec, audioCodec, kind := "h264", "aac", "osaio"
+	if isLocal {
+		kind = "local"
+		if state == "connecting" {
+			detail = "Connecting to the camera on your network..."
+		}
+		mc.mu.RLock()
+		if mc.Local != nil {
+			videoCodec, audioCodec = mc.Local.videoCodec, mc.Local.audioCodec
+		}
+		mc.mu.RUnlock()
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"id":        uuid,
 		"name":      name,
+		"kind":      kind,
 		"streaming": streaming,
 		// rtsp_url / rtsp_url_lan / hls_url_lan: what other devices use (this
 		// PC's LAN address). hls_url: the viewer's own copy, relayed by the
@@ -892,8 +926,8 @@ func handleCameraStream(w http.ResponseWriter, r *http.Request, camID string, st
 		"tracks":            tracks,
 		"publisher":         streamMgr.Publisher(),
 		"stopped":           streamMgr.IsStopped(uuid),
-		"video_codec":       "h264",
-		"audio_codec":       "aac",
+		"video_codec":       videoCodec,
+		"audio_codec":       audioCodec,
 		"freshness_ts":      freshness,
 		// the video-only copy for the page's muted view (no alignment delay)
 		"video_only_copy": viewerCopy,

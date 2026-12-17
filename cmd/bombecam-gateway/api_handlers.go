@@ -310,6 +310,10 @@ func SetupAPIMux(sessionMgr *SessionManager, streamMgr *StreamManager, optPM ...
 	mux.HandleFunc("/api/v1/cameras/search", func(w http.ResponseWriter, r *http.Request) {
 		handleCameraSearch(w, r, streamMgr, optPM...)
 	})
+	// Cameras read straight from the home network over RTSP (no Osaio login)
+	mux.HandleFunc("/api/v1/cameras/local", func(w http.ResponseWriter, r *http.Request) {
+		handleLocalCameras(w, r, streamMgr, optPM...)
+	})
 	mux.HandleFunc("/api/v1/cameras/add", func(w http.ResponseWriter, r *http.Request) {
 		handleCameraAdd(w, r, streamMgr, optPM...)
 	})
@@ -413,6 +417,19 @@ func SetupAPIMux(sessionMgr *SessionManager, streamMgr *StreamManager, optPM ...
 		if len(parts) == 1 && r.Method == http.MethodDelete {
 			handleCameraRemove(w, r, camID, streamMgr, optPM...)
 			return
+		}
+
+		// A local camera has no Osaio side: its settings, two-way talk and
+		// session controls do not exist.
+		if len(parts) >= 2 && isLocalCameraID(camID) {
+			switch parts[1] {
+			case "shadow", "control", "unlock", "mode", "talk", "stream-name":
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error":   "not_for_local_camera",
+					"message": "This is a local camera: BombeCam shows its video and turns it, but its settings stay in the camera's own app.",
+				})
+				return
+			}
 		}
 
 		// Route: GET /api/v1/cameras/{id}/status

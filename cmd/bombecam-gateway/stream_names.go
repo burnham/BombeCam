@@ -78,6 +78,12 @@ func assignStreamNames(p *profile.Profile) bool {
 			taken[n] = true
 		}
 	}
+	for id, cam := range p.LocalCameras {
+		taken[id] = true
+		if cam.StreamName != "" {
+			taken[cam.StreamName] = true
+		}
+	}
 	// stable order: oldest camera first, then by ID
 	ids := make([]string, 0, len(p.Cameras))
 	for id := range p.Cameras {
@@ -126,6 +132,11 @@ func streamNamesOf(p *profile.Profile) map[string]string {
 	for id, cam := range p.Cameras {
 		if cam.StreamConfig.RTSPPath != "" {
 			out[id] = cam.StreamConfig.RTSPPath
+		}
+	}
+	for id, cam := range p.LocalCameras {
+		if cam.StreamName != "" {
+			out[id] = cam.StreamName
 		}
 	}
 	return out
@@ -244,10 +255,20 @@ func lastAliasError() string {
 func runIntegrationLoop(ctx context.Context, sm *StreamManager) {
 	t := time.NewTicker(20 * time.Second)
 	defer t.Stop()
+	lastLocalErr := ""
 	for {
+		syncLocalCameras(ActiveProfileManager(), sm)
 		names := syncStreamNames(ctx, ActiveProfileManager(), sm)
 		if ok, _ := mediaServerHealth(); ok {
 			_, apiBase := currentMediaRuntime()
+			localMsg := ""
+			if lerr := syncLocalSources(apiBase, sm); lerr != nil {
+				localMsg = lerr.Error()
+			}
+			if localMsg != "" && localMsg != lastLocalErr {
+				fmt.Printf("[local] local cameras: %s\n", localMsg)
+			}
+			lastLocalErr = localMsg
 			err := syncMediaAliases(apiBase, sm.RTSPPort(), names)
 			msg := ""
 			if err != nil {

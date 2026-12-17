@@ -155,7 +155,10 @@ type ManagedCamera struct {
 	ObservedLEDAt    time.Time
 	ObservedLightAt  time.Time
 	Freshness        time.Time
-	sm               *StreamManager // for advertised URLs (nil in some tests)
+	// Local is set for a camera read over RTSP on the home network (see
+	// local_cameras.go). Such a camera has no runner and no Osaio session.
+	Local *localCameraRuntime
+	sm    *StreamManager // for advertised URLs (nil in some tests)
 }
 
 // GetStatus computes the current CameraStatusResponse.
@@ -752,6 +755,9 @@ func (sm *StreamManager) Enroll(cameraIDs []string, inventory []bridge.Device) (
 
 	// 2. Stop and remove cameras no longer in desired enrollment
 	for uuid, mc := range sm.cameras {
+		if mc.Local != nil {
+			continue // local cameras follow the profile, not an Osaio login
+		}
 		if !desired[uuid] {
 			if mc.CancelStream != nil {
 				mc.CancelStream()
@@ -1053,6 +1059,7 @@ func (sm *StreamManager) StopStreaming() {
 		mc.mu.Unlock()
 		unregisterCameraSession(uuid)
 	}
+	kickIntegrations() // local cameras: MediaMTX stops reading them
 }
 
 // StartStreaming restarts the camera runners that StopStreaming halted.
@@ -1062,6 +1069,15 @@ func (sm *StreamManager) StartStreaming() int {
 	started := 0
 	for _, mc := range sm.cameras {
 		if mc.CancelStream != nil {
+			continue
+		}
+		if mc.Local != nil {
+			mc.mu.Lock()
+			mc.Transport = localTransport
+			mc.Freshness = time.Now().UTC()
+			mc.mu.Unlock()
+			mc.CancelStream = func() {}
+			started++
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1080,6 +1096,7 @@ func (sm *StreamManager) StartStreaming() int {
 		}
 		started++
 	}
+	kickIntegrations() // local cameras: MediaMTX reads them again
 	return started
 }
 

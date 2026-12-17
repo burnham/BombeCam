@@ -118,6 +118,10 @@ type integrationCamera struct {
 	SnapshotURL string // "" when snapshots for the network are off
 	Video       *bridge.VideoInfo
 	RTPPort     int
+	Local       bool   // read over RTSP on the home network, no Osaio login
+	PTZ         bool   // local cameras only: pan/tilt is set up
+	VideoCodec  string // local cameras only ("" = not known yet)
+	AudioCodec  string
 }
 
 // collectIntegrationCameras lists the enrolled cameras (all, or the one
@@ -131,6 +135,10 @@ func collectIntegrationCameras(sm *StreamManager, r *http.Request, filter string
 	for _, mc := range all {
 		mc.mu.RLock()
 		id, name, model, streaming, rtpPort, viewer := mc.UUID, mc.Name, mc.Model, mc.Streaming, mc.RTPPort, mc.Viewer
+		local, localPTZ, localVideo, localAudio := mc.Local != nil, false, "", ""
+		if local {
+			localPTZ, localVideo, localAudio = mc.Local.onvif != nil, mc.Local.videoCodec, mc.Local.audioCodec
+		}
 		mc.mu.RUnlock()
 		streamName := sm.StreamName(id)
 		if filter != "" && !strings.EqualFold(filter, id) && !strings.EqualFold(filter, name) && !strings.EqualFold(filter, streamName) {
@@ -154,6 +162,7 @@ func collectIntegrationCameras(sm *StreamManager, r *http.Request, filter string
 			HLSURL:      sm.ConsumerHLSURL(id, r),
 			SnapshotURL: snapshotURLFor(sm, r, id),
 			RTPPort:     rtpPort,
+			Local:       local, PTZ: localPTZ, VideoCodec: localVideo, AudioCodec: localAudio,
 		}
 		if viewer != nil {
 			if vi, ok := viewer.VideoInfo(); ok {
@@ -619,9 +628,13 @@ func handleHomeAssistantIntegration(w http.ResponseWriter, r *http.Request, stre
 // ----------------------------------------------------------------------------
 
 type streamsStreamEntry struct {
-	UUID             string             `json:"uuid"`
-	Name             string             `json:"name"`
-	Model            string             `json:"model"`
+	UUID  string `json:"uuid"`
+	Name  string `json:"name"`
+	Model string `json:"model"`
+	// Kind is "osaio" or "local" (read over RTSP on the home network).
+	Kind string `json:"kind"`
+	// PTZ is set for local cameras: whether pan/tilt is set up.
+	PTZ              *bool              `json:"ptz,omitempty"`
 	StreamName       string             `json:"stream_name"`
 	Streaming        bool               `json:"streaming"`
 	PublicationReady bool               `json:"publication_ready"`
@@ -698,6 +711,11 @@ func handleStreamsIntegration(w http.ResponseWriter, r *http.Request, streamMgr 
 				RTSP: extractPortFromURL(c.RTSPURL, 8554), HLS: extractPortFromURL(c.HLSURL, 8888), Gateway: gatewayPort, RTP: c.RTPPort,
 			},
 			FreshnessTS: freshness, IP: camIP, MAC: camMAC,
+		}
+		e.Kind = "osaio"
+		if c.Local {
+			ptz := c.PTZ
+			e.Kind, e.PTZ, e.VideoCodec, e.AudioCodec = "local", &ptz, c.VideoCodec, c.AudioCodec
 		}
 		if c.Video != nil {
 			e.Width, e.Height, e.FPS = c.Video.Width, c.Video.Height, c.Video.FPS
