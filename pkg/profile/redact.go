@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 )
 
@@ -101,6 +102,7 @@ type internalProfileDisk struct {
 	Credentials  *internalCredsDisk         `json:"credentials,omitempty"`
 	Accounts     []internalCredsDisk        `json:"accounts,omitempty"`
 	Cameras      map[string]internalCamDisk `json:"cameras"`
+	LocalCameras []internalLocalCamDisk     `json:"local_cameras,omitempty"`
 	Connection   ConnectionParameters       `json:"connection"`
 	RouterKey    string                     `json:"router_key,omitempty"`
 	Integrations internalIntegrationsDisk   `json:"integrations"`
@@ -165,6 +167,21 @@ type internalCamDisk struct {
 	Online       bool               `json:"online"`
 	TokenCache   string             `json:"token_cache,omitempty"`
 	StreamConfig CameraStreamConfig `json:"stream_config,omitempty"`
+}
+
+// internalLocalCamDisk is LocalCamera with its password exposed, for the
+// encrypted file only.
+type internalLocalCamDisk struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Host       string    `json:"host"`
+	RTSPPort   int       `json:"rtsp_port"`
+	Path       string    `json:"path"`
+	Username   string    `json:"username,omitempty"`
+	Password   string    `json:"password,omitempty"`
+	ONVIFPort  int       `json:"onvif_port,omitempty"`
+	StreamName string    `json:"stream_name,omitempty"`
+	AddedAt    time.Time `json:"added_at"`
 }
 
 // credsToDisk converts CloudCredentials to its on-disk (secret-exposing) form.
@@ -247,6 +264,13 @@ func encodeInternal(p *Profile) ([]byte, error) {
 		}
 	}
 
+	for _, c := range p.LocalCameras {
+		disk.LocalCameras = append(disk.LocalCameras, internalLocalCamDisk{ID: c.ID, Name: c.Name, Host: c.Host,
+			RTSPPort: c.RTSPPort, Path: c.Path, Username: c.Username, Password: c.Password.Expose(),
+			ONVIFPort: c.ONVIFPort, StreamName: c.StreamName, AddedAt: c.AddedAt})
+	}
+	sort.Slice(disk.LocalCameras, func(i, j int) bool { return disk.LocalCameras[i].ID < disk.LocalCameras[j].ID })
+
 	return json.Marshal(disk)
 }
 
@@ -298,6 +322,18 @@ func decodeInternal(b []byte) (*Profile, error) {
 			TokenCache:   SecretString(c.TokenCache),
 			StreamConfig: c.StreamConfig,
 		}
+	}
+
+	for _, c := range disk.LocalCameras {
+		if c.ID == "" {
+			continue
+		}
+		if p.LocalCameras == nil {
+			p.LocalCameras = make(map[string]LocalCamera, len(disk.LocalCameras))
+		}
+		p.LocalCameras[c.ID] = LocalCamera{ID: c.ID, Name: c.Name, Host: c.Host, RTSPPort: c.RTSPPort,
+			Path: c.Path, Username: c.Username, Password: SecretString(c.Password), ONVIFPort: c.ONVIFPort,
+			StreamName: c.StreamName, AddedAt: c.AddedAt}
 	}
 
 	p.Normalize()

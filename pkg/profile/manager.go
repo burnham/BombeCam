@@ -285,7 +285,7 @@ func (m *defaultProfileManager) modify(ctx context.Context, fn func(p *Profile) 
 	// not add any credentials, accounts, or cameras, there is nothing worth
 	// persisting. This stops detached background writers (e.g. a stream goroutine
 	// recording a camera IP) from recreating an empty save file after a delete.
-	if !preexisting && p.Credentials.AccountEmail == "" && len(p.Accounts) == 0 && len(p.Cameras) == 0 && len(p.Users) == 0 {
+	if !preexisting && p.Credentials.AccountEmail == "" && len(p.Accounts) == 0 && len(p.Cameras) == 0 && len(p.LocalCameras) == 0 && len(p.Users) == 0 {
 		return nil
 	}
 

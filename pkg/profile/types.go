@@ -28,9 +28,13 @@ type Profile struct {
 	Credentials CloudCredentials `json:"-"`
 	// Accounts is the pool of stored Osaio logins. Every login is equal; each
 	// camera belongs to the login it was added with.
-	Accounts   []CloudCredentials       `json:"accounts,omitempty"`
-	Cameras    map[string]CameraProfile `json:"cameras"`
-	Connection ConnectionParameters     `json:"connection"`
+	Accounts []CloudCredentials       `json:"accounts,omitempty"`
+	Cameras  map[string]CameraProfile `json:"cameras"`
+	// LocalCameras are cameras read straight from the home network over
+	// RTSP. They belong to no Osaio login, so they are kept apart from
+	// Cameras, whose entries are always tied to one.
+	LocalCameras map[string]LocalCamera `json:"local_cameras,omitempty"`
+	Connection   ConnectionParameters   `json:"connection"`
 	// RouterKey is BombeCam's private SSH key set for the router (see
 	// routerpush.KeySet). On the router it can only run the script's gate
 	// command. Never marshalled except into the encrypted profile.
@@ -229,6 +233,45 @@ type CameraProfile struct {
 	StreamConfig CameraStreamConfig `json:"stream_config,omitempty"`
 }
 
+// LocalCamera is a camera BombeCam reads over RTSP on the home network,
+// with the camera's own user and password and no vendor account.
+type LocalCamera struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	RTSPPort int    `json:"rtsp_port"`
+	// Path is the RTSP path on the camera, e.g. "/stream1".
+	Path     string       `json:"path"`
+	Username string       `json:"username,omitempty"`
+	Password SecretString `json:"password,omitempty"`
+	// ONVIFPort is the camera's ONVIF port for pan/tilt (0 = none).
+	ONVIFPort int `json:"onvif_port,omitempty"`
+	// StreamName is the friendly RTSP path BombeCam serves it under.
+	StreamName string    `json:"stream_name,omitempty"`
+	AddedAt    time.Time `json:"added_at"`
+}
+
+// LocalCameraView is LocalCamera without its password.
+type LocalCameraView struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Host        string    `json:"host"`
+	RTSPPort    int       `json:"rtsp_port"`
+	Path        string    `json:"path"`
+	Username    string    `json:"username,omitempty"`
+	HasPassword bool      `json:"has_password"`
+	ONVIFPort   int       `json:"onvif_port,omitempty"`
+	StreamName  string    `json:"stream_name,omitempty"`
+	AddedAt     time.Time `json:"added_at"`
+}
+
+// View returns the camera without its password.
+func (c LocalCamera) View() LocalCameraView {
+	return LocalCameraView{ID: c.ID, Name: c.Name, Host: c.Host, RTSPPort: c.RTSPPort, Path: c.Path,
+		Username: c.Username, HasPassword: !c.Password.IsEmpty(), ONVIFPort: c.ONVIFPort,
+		StreamName: c.StreamName, AddedAt: c.AddedAt}
+}
+
 // CameraStreamConfig holds per-camera media stream parameters.
 type CameraStreamConfig struct {
 	RTSPEnabled bool   `json:"rtsp_enabled"`
@@ -256,6 +299,7 @@ type PublicProfileView struct {
 	Privacy      PrivacySettings              `json:"privacy"`
 	Accounts     []PublicCredentialsView      `json:"accounts"`
 	Cameras      map[string]CameraProfileView `json:"cameras"`
+	LocalCameras map[string]LocalCameraView   `json:"local_cameras,omitempty"`
 	Connection   ConnectionParameters         `json:"connection"`
 	Integrations IntegrationSettings          `json:"integrations"`
 	CreatedAt    time.Time                    `json:"created_at"`
@@ -313,11 +357,19 @@ func (p *Profile) RedactSecrets() *PublicProfileView {
 	for _, a := range p.Accounts {
 		accountsView = append(accountsView, a.RedactSecrets())
 	}
+	var localView map[string]LocalCameraView
+	if len(p.LocalCameras) > 0 {
+		localView = make(map[string]LocalCameraView, len(p.LocalCameras))
+		for k, c := range p.LocalCameras {
+			localView[k] = c.View()
+		}
+	}
 	return &PublicProfileView{
 		Version:      p.Version,
 		Privacy:      p.Privacy.Clone(),
 		Accounts:     accountsView,
 		Cameras:      camerasView,
+		LocalCameras: localView,
 		Connection:   p.Connection,
 		Integrations: p.Integrations,
 		CreatedAt:    p.CreatedAt,
@@ -345,6 +397,12 @@ func (p *Profile) Clone() *Profile {
 		cp.Cameras = make(map[string]CameraProfile, len(p.Cameras))
 		for k, v := range p.Cameras {
 			cp.Cameras[k] = v
+		}
+	}
+	if p.LocalCameras != nil {
+		cp.LocalCameras = make(map[string]LocalCamera, len(p.LocalCameras))
+		for k, v := range p.LocalCameras {
+			cp.LocalCameras[k] = v
 		}
 	}
 	if p.Users != nil {
