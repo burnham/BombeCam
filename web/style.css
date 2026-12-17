@@ -3037,6 +3037,54 @@ body.admin-gate #privacy-badge {
     opacity: 1;
   }
 }
+/* Phones held sideways: two rows would be tiny, so let the page scroll */
+@media (max-height: 500px) {
+  .mosaic-grid {
+    max-width: 100%;
+  }
+}
+
+.mosaic-tile.is-zoomed {
+  cursor: grab;
+  touch-action: none;
+}
+
+/* Pan/tilt and zoom on every tile, switched with the Controls button */
+#btn-mosaic-controls.active {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #fff;
+}
+.mosaic-ptz {
+  display: none;
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  grid-template-columns: repeat(3, 32px);
+  grid-template-rows: repeat(3, 32px);
+  gap: 3px;
+  z-index: 2;
+  cursor: default;
+}
+.mosaic-grid.show-controls .mosaic-tile.is-live .mosaic-ptz {
+  display: grid;
+}
+.mosaic-tile.no-ptz [data-ptz] {
+  display: none;
+}
+.mosaic-ptz .ptz-btn {
+  font-size: 12px;
+  background-color: rgba(15, 23, 42, 0.6);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.mosaic-ptz-up { grid-area: 1 / 2; }
+.mosaic-ptz-left { grid-area: 2 / 1; }
+.mosaic-ptz-right { grid-area: 2 / 3; }
+.mosaic-ptz-down { grid-area: 3 / 2; }
+.mosaic-zoom-out { grid-area: 3 / 1; }
+.mosaic-zoom-in { grid-area: 3 / 3; }
+.mosaic-zoom-reset { grid-area: 2 / 2; }
+
 .mosaic-empty {
   padding: 40px 16px;
   text-align: center;

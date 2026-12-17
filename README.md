@@ -176,7 +176,8 @@ This fork of [Fever-r/BombeCam](https://github.com/Fever-r/BombeCam) adds a mosa
 - The mosaic shows one tile per camera in a grid that adapts to the window: two columns (2x2 with four cameras), three from five cameras on wide screens, one column on phones. Each tile shows the camera's name and its state: **Loading**, **Live** or **No signal**. A camera that is off shows **No signal** with the reason, and its tile starts playing by itself when the camera comes back. A tile is reconnected only when its picture stops.
 - Click a tile, or its **⤢** button, to enlarge it; click it again, use **▦ All cameras** or press **Esc** to go back to the grid.
 - The **📷** button on a tile saves its current picture as a JPEG named `<camera>_<YYYY-MM-DD_HH-MM-SS>.jpg` (the browser downloads it; BombeCam stores nothing).
-- Tiles are muted. They play the same HLS copy as the single view (relayed by BombeCam, same origin), and every player is released when you go back to Single, open another tab or hide the page.
+- **✥ Controls** shows or hides pan/tilt arrows and a digital zoom (1x to 4x) on every tile, so each camera can be moved from the mosaic. Drag a zoomed picture to look around; on an enlarged tile the mouse wheel zooms too. The browser remembers whether the controls are shown.
+- Tiles are muted. They play over WebRTC like the single view, with the HLS relay (several seconds behind) as the fallback, and every player is released when you go back to Single, open another tab or hide the page.
 
 ### Building this fork on Windows
 

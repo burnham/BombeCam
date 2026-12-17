@@ -429,4 +429,22 @@ async function test(name, fn) { await fn(); console.log('PASS:', name); }
     assert.equal(runs('mosaic', 'tab-cameras'), false, 'another tab releases the players');
     assert.equal(runs('single', 'tab-dashboard'), false);
   });
+  await test('mosaic progress follows decoded WebRTC frames, and the clock on HLS', async () => {
+    const f = fixture();
+    const stats = `[{ type: 'inbound-rtp', kind: 'video', framesDecoded: 42 }, { type: 'transport' }]`;
+    assert.equal(await f.run(`mosaicProgress({ pc: { getStats: async () => ${stats} }, video: { currentTime: 7 } })`), 42);
+    assert.equal(await f.run(`mosaicProgress({ pc: null, video: { currentTime: 7 } })`), 7);
+  });
+  await test('mosaic zoom stays between 1x and 4x and never shows past the picture', async () => {
+    const f = fixture();
+    const zoom = (z, x, y) => f.run(`(() => {
+      const cls = { toggle() {} };
+      const t = { zoom: 1, panX: 0, panY: 0, video: { style: {} }, el: { classList: cls, querySelector: () => ({ classList: cls }) } };
+      zoomMosaicTile(t, ${z}, ${x}, ${y});
+      return [t.zoom, t.panX, t.panY].join();
+    })()`);
+    assert.equal(zoom(9, 0, 0), '4,0,0');
+    assert.equal(zoom(2, 80, -80), '2,50,-50');
+    assert.equal(zoom(0.5, 30, 30), '1,0,0');
+  });
 })().catch(err => { console.error(err); process.exitCode = 1; });

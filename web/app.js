@@ -1950,13 +1950,15 @@ function applyZoom(delta, reset = false) {
 // ============================================================================
 // 6b. Mosaic: every camera at once
 // ============================================================================
-// Each tile plays the same viewer HLS copy as the single view (relayed by the
-// gateway, same origin) and asks /stream for its state every few seconds. A
+// Each tile plays like the single view: WebRTC first (well under a second
+// behind), the gateway's HLS relay as the fallback (several seconds behind).
+// It asks /stream for its state every few seconds. A
 // tile is attached only while its camera is publishing and re-attached only
 // after it stops delivering frames. All players are released when the
 // mosaic is left, another tab is opened or the page is hidden.
 
 const MOSAIC_MODE_KEY = 'bombecam.viewMode';
+const MOSAIC_CONTROLS_KEY = 'bombecam.mosaicControls';
 const MOSAIC_STALL_MS = 10000;
 
 // The mosaic is muted, so its players buffer video only. Some cameras send AAC
@@ -1986,6 +1988,7 @@ const mosaic = {
   mode: 'single',      // 'single' | 'mosaic' (remembered in localStorage)
   running: false,      // tiles are playing right now
   focused: '',         // camera ID of the enlarged tile, '' for the grid
+  controls: false,     // pan/tilt arrows on every tile (remembered too)
   tiles: new Map(),    // camID -> tile (see createMosaicTile)
 };
 
@@ -1993,7 +1996,24 @@ function loadViewMode() {
   try {
     const saved = localStorage.getItem(MOSAIC_MODE_KEY);
     if (saved === 'mosaic' || saved === 'single') mosaic.mode = saved;
+    mosaic.controls = localStorage.getItem(MOSAIC_CONTROLS_KEY) === '1';
   } catch (_) {}
+}
+
+function setMosaicControls(on) {
+  mosaic.controls = !!on;
+  try { localStorage.setItem(MOSAIC_CONTROLS_KEY, on ? '1' : '0'); } catch (_) {}
+  applyMosaicControls();
+}
+
+function applyMosaicControls() {
+  const btn = document.getElementById('btn-mosaic-controls');
+  if (btn) {
+    btn.classList.toggle('hidden', mosaic.mode !== 'mosaic');
+    btn.classList.toggle('active', mosaic.controls);
+    btn.setAttribute('aria-pressed', mosaic.controls ? 'true' : 'false');
+  }
+  document.getElementById('mosaic-grid')?.classList.toggle('show-controls', mosaic.controls);
 }
 
 function setViewMode(mode) {
@@ -2011,6 +2031,7 @@ function applyViewMode() {
   });
   document.querySelector('#tab-dashboard .viewer-layout')?.classList.toggle('hidden', isMosaic);
   document.getElementById('viewer-mosaic')?.classList.toggle('hidden', !isMosaic);
+  applyMosaicControls();
   if (isMosaic) {
     // free the single player and its microphone before the tiles start
     stopTalkback();
@@ -2066,6 +2087,7 @@ function renderMosaicTiles() {
     tile.name = cam.name || 'Camera';
     tile.nameEl.textContent = tile.name;
     tile.nameEl.title = id;
+    tile.el.classList.toggle('no-ptz', !getCameraCapabilities(cam.model).ptz);
     grid.appendChild(tile.el); // keeps the cameras' order
   });
   grid.dataset.count = String(cams.length);
@@ -2084,6 +2106,15 @@ function createMosaicTile(camId) {
       <span class="mosaic-tile-status">Loading</span>
     </div>
     <div class="mosaic-tile-overlay"><span class="mosaic-tile-message">Loading...</span></div>
+    <div class="mosaic-ptz" role="group" aria-label="Camera controls">
+      <button type="button" class="ptz-btn mosaic-zoom-out" data-zoom="-0.5" title="Zoom out" aria-label="Zoom out">−</button>
+      <button type="button" class="ptz-btn mosaic-zoom-in" data-zoom="0.5" title="Zoom in" aria-label="Zoom in">+</button>
+      <button type="button" class="ptz-btn mosaic-zoom-reset hidden" data-zoom="reset" title="Reset zoom" aria-label="Reset zoom">1x</button>
+      <button type="button" class="ptz-btn mosaic-ptz-up" data-ptz="3" title="Tilt up" aria-label="Tilt up">▲</button>
+      <button type="button" class="ptz-btn mosaic-ptz-left" data-ptz="1" title="Pan left" aria-label="Pan left">◀</button>
+      <button type="button" class="ptz-btn mosaic-ptz-right" data-ptz="2" title="Pan right" aria-label="Pan right">▶</button>
+      <button type="button" class="ptz-btn mosaic-ptz-down" data-ptz="4" title="Tilt down" aria-label="Tilt down">▼</button>
+    </div>
     <div class="mosaic-tile-tools">
       <button type="button" class="video-tool video-tool-solo" data-act="snapshot" title="Save a picture (JPEG)" aria-label="Save a picture">📷</button>
       <button type="button" class="video-tool video-tool-solo" data-act="focus" title="Enlarge" aria-label="Enlarge">⤢</button>
@@ -2095,20 +2126,77 @@ function createMosaicTile(camId) {
     statusEl: el.querySelector('.mosaic-tile-status'),
     messageEl: el.querySelector('.mosaic-tile-message'),
     focusBtn: el.querySelector('[data-act="focus"]'),
-    hls: null, attached: false, attaching: false, busy: false, generation: 0,
+    hls: null, pc: null, webrtcFailures: 0, attached: false, attaching: false, busy: false, generation: 0,
     lastTime: -1, lastAdvance: 0, status: 'loading',
+    zoom: 1, panX: 0, panY: 0, dragged: false,
   };
   tile.video.muted = true;
   el.querySelector('[data-act="snapshot"]').addEventListener('click', e => {
     e.stopPropagation();
     saveMosaicSnapshot(tile);
   });
+  // a click that misses an arrow must not enlarge the tile
+  el.querySelector('.mosaic-ptz').addEventListener('click', e => {
+    e.stopPropagation();
+    const btn = e.target.closest('[data-ptz]');
+    if (btn) sendPTZ(parseInt(btn.dataset.ptz, 10), camId);
+    const zoomBtn = e.target.closest('[data-zoom]');
+    if (zoomBtn) zoomMosaicTile(tile, zoomBtn.dataset.zoom === 'reset' ? 1 : tile.zoom + parseFloat(zoomBtn.dataset.zoom));
+  });
+  bindMosaicPan(tile);
   tile.focusBtn.addEventListener('click', e => {
     e.stopPropagation();
     setMosaicFocus(mosaic.focused === camId ? '' : camId);
   });
-  el.addEventListener('click', () => setMosaicFocus(mosaic.focused === camId ? '' : camId));
+  el.addEventListener('click', () => {
+    if (tile.dragged) { tile.dragged = false; return; } // the end of a drag, not a click
+    setMosaicFocus(mosaic.focused === camId ? '' : camId);
+  });
   return tile;
+}
+
+// Digital zoom of one tile, 1x to 4x. The pan is a percentage of the tile and
+// is limited so the picture always covers it.
+function zoomMosaicTile(tile, zoom, panX = tile.panX, panY = tile.panY) {
+  tile.zoom = Math.max(1, Math.min(4, zoom));
+  const limit = (tile.zoom - 1) * 50;
+  tile.panX = Math.max(-limit, Math.min(limit, panX));
+  tile.panY = Math.max(-limit, Math.min(limit, panY));
+  const zoomed = tile.zoom > 1;
+  tile.video.style.transform = zoomed ? `translate(${tile.panX}%, ${tile.panY}%) scale(${tile.zoom})` : '';
+  tile.el.classList.toggle('is-zoomed', zoomed);
+  const reset = tile.el.querySelector('.mosaic-zoom-reset');
+  reset.classList.toggle('hidden', !zoomed);
+  reset.textContent = `${Math.round(tile.zoom * 10) / 10}x`;
+}
+
+// Drag a zoomed picture to look around; the wheel zooms the enlarged tile
+// (in the grid it keeps scrolling the page).
+function bindMosaicPan(tile) {
+  let start = null;
+  tile.el.addEventListener('pointerdown', e => {
+    tile.dragged = false;
+    if (tile.zoom === 1 || e.button !== 0 || e.target.closest('button')) return;
+    start = { x: e.clientX, y: e.clientY, panX: tile.panX, panY: tile.panY };
+  });
+  tile.el.addEventListener('pointermove', e => {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (!tile.dragged) {
+      if (Math.hypot(dx, dy) < 5) return;
+      tile.dragged = true;
+      try { tile.el.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    zoomMosaicTile(tile, tile.zoom,
+      start.panX + dx * 100 / tile.el.clientWidth, start.panY + dy * 100 / tile.el.clientHeight);
+  });
+  ['pointerup', 'pointercancel'].forEach(type => tile.el.addEventListener(type, () => { start = null; }));
+  tile.el.addEventListener('wheel', e => {
+    if (mosaic.focused !== tile.camId) return;
+    e.preventDefault();
+    zoomMosaicTile(tile, tile.zoom + (e.deltaY < 0 ? 0.25 : -0.25));
+  }, { passive: false });
 }
 
 function setMosaicTileStatus(tile, status, message) {
@@ -2146,10 +2234,68 @@ function teardownMosaicTile(tile) {
     try { tile.hls.destroy(); } catch (_) {}
     tile.hls = null;
   }
+  if (tile.pc) {
+    try { tile.pc.close(); } catch (_) {}
+    tile.pc = null;
+  }
   const v = tile.video;
   try { v.pause(); } catch (_) {}
+  v.srcObject = null;
   v.removeAttribute('src');
   try { v.load(); } catch (_) {}
+}
+
+function waitForMosaicFrame(tile, gen, timeoutMs) {
+  const v = tile.video;
+  return new Promise((resolve, reject) => {
+    const started = performance.now();
+    const poll = setInterval(() => {
+      if (gen !== tile.generation) { clearInterval(poll); reject(new Error('cancelled')); return; }
+      if (v.videoWidth > 0 && v.readyState >= 2) { clearInterval(poll); resolve(); return; }
+      if (performance.now() - started > timeoutMs) { clearInterval(poll); reject(new Error(`no video frames within ${timeoutMs / 1000}s`)); }
+    }, 200);
+  });
+}
+
+// Same WHEP exchange as the single view with its sound off (video-only copy).
+async function startMosaicWebRTC(tile, gen) {
+  if (typeof RTCPeerConnection === 'undefined') throw new Error('WebRTC not supported in this browser');
+  const pc = new RTCPeerConnection(); // LAN/localhost only: no STUN servers
+  tile.pc = pc;
+  pc.addTransceiver('video', { direction: 'recvonly' });
+  pc.ontrack = event => {
+    if (gen !== tile.generation) { event.track.stop(); return; }
+    tile.video.srcObject = new MediaStream([event.track]);
+    tile.video.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (gen !== tile.generation || !tile.attached || pc.connectionState !== 'failed') return;
+    console.warn(`[mosaic] ${tile.camId}: WebRTC failed, will retry`);
+    teardownMosaicTile(tile);
+    setMosaicTileStatus(tile, 'loading', 'Reconnecting...');
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitForIceGathering(pc, 1500);
+  if (gen !== tile.generation) throw new Error('cancelled');
+  const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(tile.camId)}/whep?video=only`, 'POST',
+    new Blob([pc.localDescription.sdp], { type: 'application/sdp' }));
+  if (!res.ok) throw new Error(`WHEP endpoint returned HTTP ${res.status}`);
+  const answer = await res.text();
+  if (gen !== tile.generation) throw new Error('cancelled');
+  await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+  await waitForMosaicFrame(tile, gen, 8000);
+}
+
+// A number that grows while pictures arrive. WebRTC is asked for its decoded
+// frames: a live MediaStream's clock says nothing about frames, and tiles
+// hidden behind an enlarged one are not painted.
+async function mosaicProgress(tile) {
+  if (!tile.pc) return tile.video.currentTime;
+  let frames = 0;
+  (await tile.pc.getStats()).forEach(r => {
+    if (r.type === 'inbound-rtp' && r.kind === 'video') frames += r.framesDecoded || 0;
+  });
+  return frames;
 }
 
 async function attachMosaicTile(tile, hlsUrl) {
@@ -2158,6 +2304,28 @@ async function attachMosaicTile(tile, hlsUrl) {
   const v = tile.video;
   tile.attaching = true;
   setMosaicTileStatus(tile, 'loading', 'Starting video...');
+  if (tile.webrtcFailures < 2) {
+    try {
+      await startMosaicWebRTC(tile, gen);
+      if (gen !== tile.generation) return;
+      tile.webrtcFailures = 0;
+      tile.attached = true;
+      tile.attaching = false;
+      tile.lastTime = -1;
+      tile.lastAdvance = performance.now();
+      setMosaicTileStatus(tile, 'live', '');
+      return;
+    } catch (err) {
+      if (gen !== tile.generation) return;
+      tile.webrtcFailures++;
+      console.warn(`[mosaic] ${tile.camId}: WebRTC did not start, using HLS:`, err);
+      if (tile.pc) {
+        try { tile.pc.close(); } catch (_) {}
+        tile.pc = null;
+      }
+      v.srcObject = null;
+    }
+  }
   try {
     if (typeof Hls !== 'undefined' && Hls.isSupported()) {
       // same settings as the single view's HLS player, video only (see above)
@@ -2193,14 +2361,7 @@ async function attachMosaicTile(tile, hlsUrl) {
     }
     v.muted = true;
     v.play().catch(() => {});
-    await new Promise((resolve, reject) => {
-      const started = performance.now();
-      const poll = setInterval(() => {
-        if (gen !== tile.generation) { clearInterval(poll); reject(new Error('cancelled')); return; }
-        if (v.videoWidth > 0 && v.readyState >= 2) { clearInterval(poll); resolve(); return; }
-        if (performance.now() - started > 15000) { clearInterval(poll); reject(new Error('no video frames within 15s')); }
-      }, 200);
-    });
+    await waitForMosaicFrame(tile, gen, 15000);
     if (gen !== tile.generation) return;
     tile.attached = true;
     tile.lastTime = v.currentTime;
@@ -2224,7 +2385,7 @@ async function checkMosaicTile(tile) {
   try {
     const now = performance.now();
     if (tile.attached) {
-      const t = tile.video.currentTime;
+      const t = await mosaicProgress(tile);
       if (t !== tile.lastTime) {
         tile.lastTime = t;
         tile.lastAdvance = now;
@@ -2311,14 +2472,14 @@ function saveMosaicSnapshot(tile) {
 /**
  * Sends a PTZ pulse (400ms duration).
  */
-async function sendPTZ(direction) {
-  if (!state.selectedCameraId) {
+async function sendPTZ(direction, camId = state.selectedCameraId) {
+  if (!camId) {
     showToast('Select an active camera first.', 'warning');
     return;
   }
 
   try {
-    const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(state.selectedCameraId)}/ptz`, 'POST', {
+    const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(camId)}/ptz`, 'POST', {
       direction: direction,
       duration_ms: 400
     });
@@ -3606,6 +3767,7 @@ function setupEventListeners() {
   document.querySelectorAll('[data-view-mode]').forEach(btn => {
     btn.addEventListener('click', () => setViewMode(btn.getAttribute('data-view-mode')));
   });
+  document.getElementById('btn-mosaic-controls')?.addEventListener('click', () => setMosaicControls(!mosaic.controls));
   document.getElementById('btn-mosaic-back')?.addEventListener('click', () => setMosaicFocus(''));
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && mosaic.focused) setMosaicFocus('');
