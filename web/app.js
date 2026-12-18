@@ -481,7 +481,9 @@ async function refreshSessionAndProfile() {
     const loginVisible = document.getElementById('screen-login')?.style.display === 'block';
     if (onboardingVisible && loginVisible && status === 'authenticated' && state.onboardingStatus && state.onboardingStatus.has_profile) {
       await checkOnboardingStatus();
-    } else if (workspaceVisible && state.enrolledCameras.length === 0 && status === 'authenticated') {
+    } else if (workspaceVisible && state.enrolledCameras.length === 0 &&
+        (status === 'authenticated' || Object.keys((state.profile && state.profile.local_cameras) || {}).length > 0)) {
+      // also cameras on the network, which the gateway lists a moment after it starts
       await loadEnrolledCameras();
     }
   } catch (err) {
