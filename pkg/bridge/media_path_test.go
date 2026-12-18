@@ -89,3 +89,20 @@ func TestOnMessage_NotesSameLoginViewer(t *testing.T) {
 		t.Fatal("the window must bound how long it counts")
 	}
 }
+
+// BombeCam's own view of another camera on the same login arrives on the same
+// socket. It is not somebody watching this camera.
+func TestOnMessage_IgnoresSessionsOfOtherCameras(t *testing.T) {
+	v := &Viewer{model: "t", vc: &VideoCall{SessionID: "usr0bombecam000a:e56:OWN"}}
+	v.OnMessage("response.SdpAnswer", map[string]any{"SessionId": "usr0bombecam000a:9de:OTHERCAM", "Ret": float64(0)})
+	v.OnMessage("response.SwitchResp", map[string]any{"SessionId": "usr0bombecam000a:9de:OTHERCAM", "Ret": float64(0)})
+	if v.SameLoginViewerActive(time.Minute) {
+		t.Fatal("a session for another camera was taken for a viewer of this one")
+	}
+	if got := sessionCamera("usr0bombecam000a:e56:OWN"); got != "e56" {
+		t.Fatalf("camera part: %q", got)
+	}
+	if got := sessionCamera("nocolons"); got != "" {
+		t.Fatalf("camera part of a malformed ID: %q", got)
+	}
+}

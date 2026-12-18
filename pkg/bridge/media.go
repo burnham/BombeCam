@@ -873,6 +873,16 @@ func sessionLogin(sid string) string {
 	return login
 }
 
+// sessionCamera is the camera part of a SessionId: the first characters of
+// the camera's ID ("e56" in "usf0...:e56:ODMw...").
+func sessionCamera(sid string) string {
+	parts := strings.SplitN(sid, ":", 3)
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[1]
+}
+
 // foreignDetail describes what the camera told another viewer (the Osaio
 // app), for the speaker investigation: the audio section of its answer and
 // the return codes of talk replies. No ICE credentials or session IDs.
@@ -899,6 +909,16 @@ func foreignDetail(method string, data map[string]any) string {
 // noteForeignSession logs the first message of each other viewer's session
 // and remembers when a viewer using BombeCam's own login was last active.
 func (v *Viewer) noteForeignSession(sid, method string, data map[string]any) {
+	// The vendor socket carries the replies for every camera of the account.
+	// A session for another camera is BombeCam's own view of that camera (or
+	// someone watching it) and says nothing about this one. Taking it for a
+	// viewer of this camera blamed the Osaio app whenever two cameras shared
+	// a login and video was slow to start.
+	if v.vc != nil {
+		if own, other := sessionCamera(v.vc.SessionID), sessionCamera(sid); own != "" && other != "" && own != other {
+			return
+		}
+	}
 	sameLogin := v.vc != nil && sessionLogin(sid) != "" && sessionLogin(sid) == sessionLogin(v.vc.SessionID)
 	v.mu.Lock()
 	if v.foreignSeen == nil {
