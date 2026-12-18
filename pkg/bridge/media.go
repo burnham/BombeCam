@@ -205,6 +205,10 @@ func NewViewer(sig *Signaling, vc *VideoCall, uuid, model, callID, ffmpeg, rtspU
 	}, webrtc.RTPCodecTypeAudio)
 
 	se := webrtc.SettingEngine{LoggerFactory: newPionLoggerFactory(model)}
+	// Away from the cameras' network the direct path needs a few seconds of
+	// hole punching. With the default wait (2 s) the vendor's relay was picked
+	// first, and in testing no video ever arrived over it.
+	se.SetRelayAcceptanceMinWait(relayAcceptanceWait)
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithSettingEngine(se))
 	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers(vc)})
 	if err != nil {
@@ -865,6 +869,10 @@ func (v *Viewer) Start() error {
 	fmt.Printf("[%s] offer sent\n", v.model)
 	return nil
 }
+
+// relayAcceptanceWait is how long a connection through the vendor's relay
+// waits for a direct one before it is accepted.
+const relayAcceptanceWait = 8 * time.Second
 
 // sessionLogin is the Osaio login (user ID) part of a SessionId such as
 // "usf0...:e56:ODMw...".
