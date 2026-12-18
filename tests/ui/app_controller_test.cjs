@@ -450,12 +450,48 @@ async function test(name, fn) { await fn(); console.log('PASS:', name); }
     assert.equal(name('Sala de estar', [2026, 0, 1, 23, 59, 59]), 'Sala_de_estar_2026-01-01_23-59-59.jpg');
     assert.equal(name('a/b:c', [2026, 0, 1, 0, 0, 0]), 'a_b_c_2026-01-01_00-00-00.jpg');
   });
-  await test('mosaic players run only on the Viewer tab in mosaic mode', async () => {
+  await test('mosaic players keep running behind another tab or a hidden page', async () => {
     const f = fixture();
-    const runs = (mode, tab) => f.run(`mosaic.mode = ${JSON.stringify(mode)}; state.activeTab = ${JSON.stringify(tab)}; mosaicShouldRun()`);
+    const runs = (mode, tab, hidden = false) => f.run(`mosaic.mode = ${JSON.stringify(mode)}; state.activeTab = ${JSON.stringify(tab)}; document.hidden = ${hidden}; mosaicShouldRun()`);
     assert.equal(runs('mosaic', 'tab-dashboard'), true);
-    assert.equal(runs('mosaic', 'tab-cameras'), false, 'another tab releases the players');
+    assert.equal(runs('mosaic', 'tab-cameras'), true, 'another tab of the page keeps the players');
+    assert.equal(runs('mosaic', 'tab-dashboard', true), true, 'a hidden page keeps the players');
     assert.equal(runs('single', 'tab-dashboard'), false);
+  });
+  await test('coming back to the page restarts the stall clock, not the players', async () => {
+    const f = fixture();
+    const out = await f.run(`(() => {
+      let played = 0;
+      const tile = (attached, paused) => ({ attached, lastAdvance: 1, video: { paused, play() { played++; return Promise.resolve(); } } });
+      mosaic.tiles = new Map([['a', tile(true, true)], ['b', tile(true, false)], ['c', tile(false, true)]]);
+      mosaic.running = true;
+      document.hidden = true;
+      resumeAfterHidden();
+      const whileHidden = [...mosaic.tiles.values()].map(t => t.lastAdvance).join();
+      document.hidden = false;
+      resumeAfterHidden();
+      const fresh = [...mosaic.tiles.values()].map(t => t.lastAdvance > 1);
+      return [whileHidden, fresh.join(), played].join('|');
+    })()`);
+    assert.equal(out, '1,1,1|true,true,false|1');
+  });
+  await test('the single view counts decoded frames when none is painted', async () => {
+    const f = fixture();
+    const out = await f.run(`(() => {
+      let total = 10;
+      const player = document.getElementById('preview-player');
+      player.getVideoPlaybackQuality = () => ({ totalVideoFrames: total, droppedVideoFrames: total });
+      viewer.generation = 3;
+      state.frameTracker = { player, generation: 3, src: player.src, srcObject: player.srcObject };
+      const first = decodedSinceLastCheck();
+      const still = decodedSinceLastCheck();
+      total = 25;
+      const grew = decodedSinceLastCheck();
+      viewer.generation = 4; total = 40;
+      const stale = decodedSinceLastCheck();
+      return [first, still, grew, stale].join();
+    })()`);
+    assert.equal(out, 'false,false,true,false');
   });
   await test('mosaic progress follows decoded WebRTC frames, and the clock on HLS', async () => {
     const f = fixture();

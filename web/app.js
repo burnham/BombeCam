@@ -348,7 +348,6 @@ function switchTab(tabId) {
   } else if (tabId === 'tab-safety') {
     refreshPrivacyStatus();
   }
-  syncMosaic(); // the mosaic's players run only on the Viewer tab
 }
 
 // ============================================================================
@@ -1633,6 +1632,20 @@ function trackFrames(player, gen) {
   }
 }
 
+// Frame callbacks stop while the page is hidden or covered although the video
+// keeps arriving, so the stall check also asks the player how many frames it
+// has decoded. True when that number grew since the last call.
+function decodedSinceLastCheck() {
+  const tracker = state.frameTracker;
+  const player = document.getElementById('preview-player');
+  if (!tracker || !player || !frameTrackerMatches(tracker, player)) return false;
+  let total = null;
+  try { total = player.getVideoPlaybackQuality().totalVideoFrames; } catch (_) {}
+  const grew = Number.isFinite(total) && Number.isFinite(tracker.decodedTotal) && total > tracker.decodedTotal;
+  tracker.decodedTotal = total;
+  return grew;
+}
+
 function waitForIceGathering(pc, timeoutMs) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise(resolve => {
@@ -1880,6 +1893,7 @@ async function viewerTick() {
     populateStreamDetails(desc);
 
     const tracker = state.frameTracker;
+    if (decodedSinceLastCheck()) state.lastDecodedFrameAdvance = performance.now();
     const sinceFrame = performance.now() - (state.lastDecodedFrameAdvance ?? (tracker && tracker.startedAt) ?? performance.now());
     renderStopButton(desc.stopped);
     const retryBtn = document.getElementById('btn-overlay-retry');
@@ -1897,6 +1911,7 @@ async function viewerTick() {
       return;
     }
     if (sinceFrame > 10000) {
+      if (pageHidden() && viewer.mode === 'hls') return; // a hidden page may rest an HLS player: not a stall
       scheduleReattach('no frames for 10s');
       return;
     }
@@ -1985,8 +2000,9 @@ function applyZoom(delta, reset = false) {
 // behind), the gateway's HLS relay as the fallback (several seconds behind).
 // It asks /stream for its state every few seconds. A
 // tile is attached only while its camera is publishing and re-attached only
-// after it stops delivering frames. All players are released when the
-// mosaic is left, another tab is opened or the page is hidden.
+// after it stops delivering frames. The players are released when the mosaic
+// is left. They keep playing behind another tab of the page or of the
+// browser, so coming back does not start every camera again.
 
 const MOSAIC_MODE_KEY = 'bombecam.viewMode';
 const MOSAIC_CONTROLS_KEY = 'bombecam.mosaicControls';
@@ -2085,14 +2101,30 @@ function applyViewMode() {
   }
 }
 
-// Tiles play only while the Viewer tab is open in mosaic mode and the page is visible.
-// A recording keeps them going until it is stopped.
+// Tiles play while the workspace is in mosaic mode, also behind another tab of
+// the page or of the browser. A recording keeps them going until it is stopped.
 function mosaicShouldRun() {
   if (mosaic.recordings.size) return true;
   const workspace = document.getElementById('view-workspace');
-  return mosaic.mode === 'mosaic' && state.activeTab === 'tab-dashboard' &&
-    !(workspace && workspace.style.display === 'none') &&
-    !(typeof document.hidden === 'boolean' && document.hidden);
+  return mosaic.mode === 'mosaic' && !(workspace && workspace.style.display === 'none');
+}
+
+function pageHidden() {
+  return typeof document.hidden === 'boolean' && document.hidden;
+}
+
+// A browser may stop painting a hidden page and runs its timers late. Back in
+// view, every player gets a fresh start for the stall check instead of a restart.
+function resumeAfterHidden() {
+  if (pageHidden()) return;
+  const now = performance.now();
+  if (viewer.mode !== 'none') state.lastDecodedFrameAdvance = now;
+  if (!mosaic.running) return;
+  mosaic.tiles.forEach(tile => {
+    if (!tile.attached) return;
+    tile.lastAdvance = now;
+    if (tile.video.paused) tile.video.play().catch(() => {});
+  });
 }
 
 function syncMosaic() {
@@ -2438,6 +2470,24 @@ function saveBlob(blob, fileName) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// A timer that keeps its pace on a hidden page. A browser slows a page's own
+// timers to one a second there, which left one picture a second in the video.
+// A worker's timers keep their pace.
+function steadyInterval(fn, ms) {
+  try {
+    const src = 'let t = 0; onmessage = e => { clearInterval(t); t = setInterval(() => postMessage(0), e.data); };';
+    const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    URL.revokeObjectURL(url);
+    worker.onmessage = () => fn();
+    worker.postMessage(ms);
+    return () => worker.terminate();
+  } catch (_) {
+    const id = setInterval(fn, ms);
+    return () => clearInterval(id);
+  }
+}
+
 function drawRecordingFrame(ctx, tiles, layout, cellW, cellH) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
@@ -2476,7 +2526,7 @@ function startMosaicRecording(tiles) {
     return null;
   }
   const single = tiles.length === 1;
-  const rec = { tiles, single, startedAt: Date.now(), timer: 0, stopTimer: 0, recorder: null };
+  const rec = { tiles, single, startedAt: Date.now(), stopDrawing: () => {}, stopTimer: 0, recorder: null };
   let videoTrack;
   if (single) {
     const v = tiles[0].video;
@@ -2493,11 +2543,11 @@ function startMosaicRecording(tiles) {
     const ctx = canvas.getContext('2d', { alpha: false });
     const draw = () => drawRecordingFrame(ctx, tiles, layout, cellW, cellH);
     draw();
-    rec.timer = setInterval(draw, 50);
+    rec.stopDrawing = steadyInterval(draw, 50);
     videoTrack = canvas.captureStream(20).getVideoTracks()[0];
   }
   if (!videoTrack) {
-    clearInterval(rec.timer);
+    rec.stopDrawing();
     showToast('This picture cannot be recorded.', 'error');
     return null;
   }
@@ -2511,7 +2561,7 @@ function startMosaicRecording(tiles) {
     recorder = new MediaRecorder(new MediaStream(tracks), { mimeType, videoBitsPerSecond: single ? 4000000 : 6000000 });
     recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
     recorder.onstop = () => {
-      clearInterval(rec.timer);
+      rec.stopDrawing();
       clearTimeout(rec.stopTimer);
       tracks.forEach(t => t.stop());
       mosaic.recordings.delete(rec);
@@ -2527,7 +2577,7 @@ function startMosaicRecording(tiles) {
     };
     recorder.start(1000);
   } catch (err) {
-    clearInterval(rec.timer);
+    rec.stopDrawing();
     tracks.forEach(t => t.stop());
     console.warn('[mosaic] recording did not start:', err);
     showToast('The recording did not start.', 'error');
@@ -2813,7 +2863,9 @@ async function checkMosaicTile(tile) {
       attachMosaicTile(tile, desc.hls_url);
       return;
     }
-    if (now - tile.lastAdvance > MOSAIC_STALL_MS) {
+    // An HLS player may stand still while the page is hidden: that is not a stall.
+    const resting = pageHidden() && !tile.pc;
+    if (!resting && now - tile.lastAdvance > MOSAIC_STALL_MS) {
       console.warn(`[mosaic] ${tile.camId}: no frames for ${MOSAIC_STALL_MS / 1000}s, re-attaching`);
       attachMosaicTile(tile, desc.hls_url);
       return;
@@ -4173,7 +4225,7 @@ function setupEventListeners() {
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && mosaic.focused) setMosaicFocus('');
   });
-  document.addEventListener('visibilitychange', syncMosaic);
+  document.addEventListener('visibilitychange', resumeAfterHidden);
   loadViewMode();
   applyViewMode();
   document.getElementById('btn-fullscreen')?.addEventListener('click', () => {
